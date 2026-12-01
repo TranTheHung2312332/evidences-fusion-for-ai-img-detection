@@ -8,20 +8,7 @@
   </p>
 </div>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10+-blue?style=flat&logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/PyTorch-2.0+-EE4C2C?style=flat&logo=pytorch&logoColor=white" alt="PyTorch">
-  <img src="https://img.shields.io/badge/Transformers-HuggingFace-FFD21E?style=flat&logo=huggingface&logoColor=black" alt="Transformers">
-</p>
-</div>
-
-## 🔥 News
-
-- 🎉 Released modular Python package (`src/`) and standalone training/evaluation scripts (`scripts/baselines/`, `scripts/tef/`) refactored from the research notebooks.
-- 🔥 Added **Multi-Head Residual Correction (RC)** + 10-seed × 7-config ablation pipeline (`rc_baseline.py`, `rc_ablation.py`).
-- 🔥 Added **Text Evidence Fusion (TEF)** experiments (`jtp`, `scca`, `scsa`, `rcca`, `rccg`, `rcsa`) powered by frozen `ModernBERT-base`.
-
-## 🔍 Provenance Scenarios & Evaluation Benchmarks
+## Provenance Scenarios & Evaluation Benchmarks
 
 Real-world authenticity verification rarely receives complete metadata or clean forensic cues. To systematically evaluate robustness under partial or missing provenance, this project evaluates models under **Controlled Scenarios (`P0`–`P4`)** and **Raw Metadata (`raw`)**, alongside zero-shot evaluation on **Chameleon**:
 
@@ -33,7 +20,7 @@ Real-world authenticity verification rarely receives complete metadata or clean 
 
 Images span **6 AI generators** (`sd35_image`, `sd3_image`, `sd21_image`, `sdxl_image`, `dalle_image`, `midjourney_image`) paired with real images (`coco_image`), and three metadata masking profiles (`minimal`, `standard`, `leaky`).
 
-## 👀 Method
+## Method
 
 We investigate how **Semantic (`S`)**, **Forensic (`F`)**, and **Provenance (`P`)** signals complement one another across four model families:
 
@@ -66,7 +53,6 @@ detect_ai_image/
 ├── scripts/
 │   ├── baselines/               # Single-branch, MLP fusion, RC, and Chameleon scripts
 │   └── tef/                     # TEF experiment scripts (JTP, SCCA, SCSA, RCCA, RCCG, RCSA)
-├── notebooks/                   # Original Jupyter notebooks (including Colab data prep)
 ├── datasets/                    # Local datasets & cached features (ignored by git)
 ├── weight/                      # Saved model checkpoints (ignored by git)
 └── experiments/                 # Evaluation metrics, predictions & summaries (ignored by git)
