@@ -7,6 +7,7 @@
     Combining <b>Semantic (S)</b>, <b>Forensic (F)</b>, and <b>Provenance (P)</b> Evidence
   </p>
 </div>
+</div>
 
 ## Provenance Scenarios & Evaluation Benchmarks
 
