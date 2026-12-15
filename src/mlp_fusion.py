@@ -13,6 +13,7 @@ from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassificati
 from src.common import (
     atomic_torch_save,
     display_table,
+    experiment_output_dir,
     file_hash,
     get_device,
     seed_all,
@@ -64,8 +65,11 @@ def run_mlp_baseline(
     batch_size = 16 if baseline == "sfp" else 32
     provenance_modes = ("controlled",) if baseline == "sf" else ("controlled", "raw")
 
-    out = expt_dir / baseline
+    out = experiment_output_dir(expt_dir, baseline, mode)
     weights = weight_dir / f"{baseline}.pt"
+    if mode == "eval" and not weights.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {weights}")
+
     out.mkdir(parents=True, exist_ok=True)
     weights.parent.mkdir(parents=True, exist_ok=True)
 
@@ -122,7 +126,8 @@ def run_mlp_baseline(
         path = data_dir / f"features/s/{split}/reports.jsonl"
         digest = file_hash(path)
         semantic_inputs[split] = digest
-        records = [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+        with path.open(encoding="utf-8") as handle:
+            records = [json.loads(line) for line in handle if line.strip()]
         records = [r for r in records if r.get("report", "").strip()]
         key_fn = (lambda r: (int(r["pair_id"]), r["image_column"])) if split == "train" else (lambda r: r["image_name"])
         records.sort(key=key_fn)
@@ -434,10 +439,8 @@ def run_mlp_baseline(
         for prov_mode in provenance_modes:
             rows = read_split(split, prov_mode)
             scores, _ = evaluate(fusion, rows)
-            if "p" in branches:
-                result = breakdown_report(rows, scores, prov_mode)
-            else:
-                result = breakdown_report(rows, scores, prov_mode)
+            result = breakdown_report(rows, scores, prov_mode)
+            if "p" not in branches:
                 result.pop("by_scenario", None)
                 result.pop("by_availability", None)
             result.update(checkpoint_step=checkpoint["step"], checkpoint_epoch=checkpoint["epoch"], threshold=0.5, mode=prov_mode)

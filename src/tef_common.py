@@ -132,7 +132,8 @@ def read_train_forensic_texts(data_dir: Path, n_pairs: int = 10017) -> dict:
                 raise ValueError(f"{path} has no SRS. Rebuild with f_baseline.py --split train.")
             features, srs = data["features"], data["srs_summary"]
             ids = data["pair_ids"]
-        for i, pair_id in enumerate(ids[:min(chunk_pairs, n_pairs - start)]):
+        count = min(chunk_pairs, n_pairs - start)
+        for i, pair_id in enumerate(ids[:count]):
             for j, column in enumerate(IMAGE_COLUMNS):
                 forensic[int(pair_id), column] = forensic_text(features[i, j, -1], srs[i, j])
     return forensic
@@ -150,7 +151,12 @@ def read_coalition_split(data_dir: Path, split: str, mode: str, tokenizer, token
         provenance = [json.loads(line) for line in file if line.strip()]
     with np.load(feature_path, allow_pickle=False) as data:
         names = data["image_names"].tolist()
-        forensic = {name: forensic_text(data["logits"][i], data["srs_summary"][i]) for i, name in enumerate(names)}
+        logits, srs = data["logits"], data["srs_summary"]
+
+    forensic = {
+        name: forensic_text(logits[index], srs[index])
+        for index, name in enumerate(names)
+    }
     rows = []
     for record in sorted(provenance, key=lambda row: row["image_name"]):
         name = record["image_name"]

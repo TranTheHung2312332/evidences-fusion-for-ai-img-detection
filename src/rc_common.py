@@ -206,8 +206,9 @@ def run_rc_experiment(
 
     completed: dict[tuple[str, int], pd.DataFrame] = {}
     pending: list[Run] = []
+    reuse_reports = mode == "summary" or (mode == "train" and resume)
     for run in runs:
-        if mode != "eval" and (run.output / "metrics.csv").is_file():
+        if reuse_reports and (run.output / "metrics.csv").is_file():
             completed[run.name, run.seed] = read_test_metrics(run)
         else:
             pending.append(run)
@@ -287,7 +288,10 @@ def run_rc_experiment(
                 vectors[start : start + len(chunk)] = values
             return {key_fn(record): vector for record, vector in zip(records, vectors)}
 
-        semantic_splits = ("train", "validation", *splits) if mode == "train" else ("validation", *splits)
+        semantic_splits = ("validation", *splits)
+        if mode == "train":
+            semantic_splits = ("train", *semantic_splits)
+
         semantic = {split: semantic_cache(split) for split in dict.fromkeys(semantic_splits)}
 
         if mode == "train":
@@ -638,7 +642,11 @@ def run_rc_experiment(
             fusion = new_model(run)
             fusion.load_state_dict(ckpt["model"])
             fusion.eval()
-            val_preds = {m: predict(fusion, read_split("validation", m)) for m in PROVENANCE_MODES}
+            val_preds = {
+                mode: predict(fusion, read_split("validation", mode))
+                for mode in PROVENANCE_MODES
+            }
+
             thresholds = dict(ckpt.get("thresholds", {})) if mode == "eval" else {}
             for prov_mode in PROVENANCE_MODES:
                 if prov_mode not in thresholds:
@@ -656,6 +664,7 @@ def run_rc_experiment(
                 run_config["evaluation_checkpoint"] = str(run.weights)
                 run_config["evaluation_thresholds"] = thresholds
             write_json(run.output / "run_config.json", run_config)
+
             results = {}
             for split in splits:
                 for prov_mode in PROVENANCE_MODES:

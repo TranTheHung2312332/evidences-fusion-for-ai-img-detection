@@ -20,8 +20,10 @@ from tqdm.auto import tqdm
 from transformers import AutoConfig, AutoModel, AutoTokenizer
 
 from src.common import (
+    add_experiment_args,
     atomic_torch_save,
     display_table,
+    experiment_output_dir,
     get_device,
     resolve_data_dir,
     resolve_experiments_dir,
@@ -60,9 +62,7 @@ LR = 1e-4
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train/eval/infer F+P fusion baseline.")
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "eval", "infer"), default="train")
+    add_experiment_args(parser, extra_modes=("infer",))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--image", type=Path, default=None, help="Image path when --mode infer.")
     parser.add_argument("--work-dir", type=Path, default=None)
@@ -112,7 +112,7 @@ def main() -> None:
     work_dir = args.work_dir or (root / ".cache" / "fp_work")
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    out = expt_dir / "fp"
+    out = experiment_output_dir(expt_dir, "fp", args.mode)
     train_cache = data_dir / "features" / "f" / "train"
     f_features = data_dir / "features" / "f"
     p_weights = weight_dir / "p.pt"

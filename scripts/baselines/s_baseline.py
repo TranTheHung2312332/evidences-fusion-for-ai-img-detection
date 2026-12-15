@@ -37,8 +37,10 @@ from transformers import (
 )
 
 from src.common import (
+    add_experiment_args,
     atomic_torch_save,
     display_table,
+    experiment_output_dir,
     get_device,
     resolve_data_dir,
     resolve_experiments_dir,
@@ -64,9 +66,7 @@ PATIENCE = 5
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train/eval S semantic report classifier.")
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "eval"), default="train")
+    add_experiment_args(parser)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--splits", nargs="+", default=["validation", "test"])
     return parser.parse_args()
@@ -77,7 +77,7 @@ def main() -> None:
     root = resolve_root(args.root)
     data_dir = resolve_data_dir(root)
     weight_dir = resolve_weight_dir(root, args.weight_dir)
-    out = resolve_experiments_dir(root) / "s"
+    out = experiment_output_dir(resolve_experiments_dir(root), "s", args.mode)
     weights = weight_dir / "s.pt"
 
     mode = args.mode
@@ -91,7 +91,7 @@ def main() -> None:
 
     checkpoint = (
         torch.load(weights, map_location="cpu", weights_only=True)
-        if weights.exists() and (mode == "eval" or resume)
+        if mode == "eval" or (resume and weights.is_file())
         else None
     )
     if checkpoint is not None:

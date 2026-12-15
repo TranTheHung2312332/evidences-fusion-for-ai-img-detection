@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -39,7 +40,7 @@ def resolve_weight_dir(root: Path, weight_dir: str | Path | None = None) -> Path
         return Path(env_weight).expanduser().resolve()
     preferred = root / "weight"
     legacy = root / "weights"
-    if legacy.is_dir() and not any(preferred.glob("*.pt*")) and any(legacy.glob("*.pt*")):
+    if legacy.is_dir() and not any(preferred.rglob("*.pt*")) and any(legacy.rglob("*.pt*")):
         return legacy
     return preferred
 
@@ -62,6 +63,24 @@ def resolve_experiments_dir(root: Path, out_dir: str | Path | None = None) -> Pa
     if env_out:
         return Path(env_out).expanduser().resolve()
     return root / "experiments"
+
+
+def add_experiment_args(
+    parser: argparse.ArgumentParser,
+    *,
+    default_mode: str = "train",
+    extra_modes: tuple[str, ...] = (),
+) -> None:
+    """Add the common CLI flags for checkpoint-based experiments."""
+    parser.add_argument("--root", type=Path, help="Project root directory.")
+    parser.add_argument("--weight-dir", type=Path, help="Directory containing model checkpoints.")
+    parser.add_argument("--mode", choices=("train", "eval", *extra_modes), default=default_mode)
+
+
+def experiment_output_dir(experiments_dir: Path, name: str, mode: str) -> Path:
+    """Keep reports from saved-checkpoint evaluation apart from training outputs."""
+    folder = f"{name}_eval" if mode == "eval" else name
+    return experiments_dir / folder
 
 
 def display_table(obj) -> None:

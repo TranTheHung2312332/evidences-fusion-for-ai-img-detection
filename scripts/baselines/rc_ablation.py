@@ -11,7 +11,14 @@ SRC_DIR = Path(__file__).resolve().parents[2]
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from src.common import resolve_data_dir, resolve_experiments_dir, resolve_root, resolve_weight_dir
+from src.common import (
+    add_experiment_args,
+    experiment_output_dir,
+    resolve_data_dir,
+    resolve_experiments_dir,
+    resolve_root,
+    resolve_weight_dir,
+)
 from src.rc_common import CorrectionConfig, Run, run_rc_experiment
 
 SEEDS = (42, 43, 44, 45, 46, 47, 48, 49, 50, 51)
@@ -29,9 +36,7 @@ CONFIGURATIONS = {
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train/evaluate/summarize RC ablation runs.")
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "eval", "summary"), default="train")
+    add_experiment_args(parser, extra_modes=("summary",))
     parser.add_argument("--no-resume", action="store_true")
     return parser.parse_args()
 
@@ -43,7 +48,7 @@ def main() -> None:
     weight_dir = resolve_weight_dir(root, args.weight_dir)
     expt_dir = resolve_experiments_dir(root)
 
-    expt_out = expt_dir / ("rc_ablation_eval" if args.mode == "eval" else "rc_ablation")
+    expt_out = experiment_output_dir(expt_dir, "rc_ablation", args.mode)
     weight_root = weight_dir / "rc_ablation"
     runs = [
         Run(

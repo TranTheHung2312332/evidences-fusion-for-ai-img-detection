@@ -37,7 +37,12 @@ from src.common import (
     resolve_weight_dir,
     write_json,
 )
-from src.forensic_train import COCO_AI_PAIRS, COCO_AI_REPO, COCO_AI_REVISION, prepare_train_forensic_cache
+from src.forensic_train import (
+    COCO_AI_PAIRS,
+    COCO_AI_REPO,
+    COCO_AI_REVISION,
+    prepare_train_forensic_cache,
+)
 from src.provenance import IMAGE_COLUMNS
 from src.spai_utils import (
     SPAI_DEFAULT_REVISION,

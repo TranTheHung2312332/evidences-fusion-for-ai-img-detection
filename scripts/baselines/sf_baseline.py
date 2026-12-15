@@ -10,15 +10,19 @@ SRC_DIR = Path(__file__).resolve().parents[2]
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from src.common import resolve_data_dir, resolve_experiments_dir, resolve_root, resolve_weight_dir
+from src.common import (
+    add_experiment_args,
+    resolve_data_dir,
+    resolve_experiments_dir,
+    resolve_root,
+    resolve_weight_dir,
+)
 from src.mlp_fusion import run_mlp_baseline
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train/eval SF MLP fusion baseline.")
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "eval"), default="train")
+    add_experiment_args(parser)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--splits", nargs="+", default=["validation", "test"])
     return parser.parse_args()

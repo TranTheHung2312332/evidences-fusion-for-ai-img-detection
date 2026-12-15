@@ -21,7 +21,16 @@ from torch import nn
 from tqdm.auto import tqdm
 from transformers import AutoModel, AutoTokenizer
 
-from src.common import get_device, resolve_data_dir, resolve_experiments_dir, resolve_root, resolve_weight_dir, seed_all
+from src.common import (
+    add_experiment_args,
+    experiment_output_dir,
+    get_device,
+    resolve_data_dir,
+    resolve_experiments_dir,
+    resolve_root,
+    resolve_weight_dir,
+    seed_all,
+)
 from src.provenance import GENERATORS, effective_to_text, natural_to_effective
 from src.tef_common import (
     DEFAULT_INSTRUCTION,
@@ -61,9 +70,7 @@ N_PAIRS = 10017
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train/eval JTP baseline.")
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "eval"), default="eval")
+    add_experiment_args(parser, default_mode="eval")
     parser.add_argument("--no-resume", action="store_true")
     return parser.parse_args()
 
@@ -97,7 +104,7 @@ def main() -> None:
     root = resolve_root(args.root)
     data_dir = resolve_data_dir(root)
     weight_dir = resolve_weight_dir(root, args.weight_dir)
-    out = resolve_experiments_dir(root) / (f"{BASELINE}_eval" if args.mode == "eval" else BASELINE)
+    out = experiment_output_dir(resolve_experiments_dir(root), BASELINE, args.mode)
     weights = weight_dir / f"{BASELINE}.pt"
     last_weights = weight_dir / f"{BASELINE}_last.pt"
 
@@ -153,7 +160,12 @@ def main() -> None:
             provenance = [json.loads(line) for line in file if line.strip()]
         with np.load(feature_path, allow_pickle=False) as data:
             names = data["image_names"].tolist()
-            forensic = {name: forensic_text(data["logits"][i], data["srs_summary"][i]) for i, name in enumerate(names)}
+            logits, srs = data["logits"], data["srs_summary"]
+
+        forensic = {
+            name: forensic_text(logits[index], srs[index])
+            for index, name in enumerate(names)
+        }
         rows = []
         for record in sorted(provenance, key=lambda row: row["image_name"]):
             name = record["image_name"]

@@ -162,7 +162,11 @@ def _effective_units(effective: dict) -> list[tuple[str, object]]:
     # The v2 builder has already applied the mask. Preserve explicit false values.
     units = []
     for key, label in (("c2pa", "C2PA"), ("metadata", "Metadata")):
-        fields = {name: value for name, value in sorted(effective[key].items()) if value is not None}
+        fields = {
+            name: value
+            for name, value in sorted(effective[key].items())
+            if value is not None
+        }
         if fields:
             units.append((label, fields))
     return units

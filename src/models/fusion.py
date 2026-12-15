@@ -9,12 +9,21 @@ from torch import nn
 class MLPFusion(nn.Module):
     """Project each branch, mask missing evidence and classify the concatenation."""
 
-    def __init__(self, branches: tuple[str, ...], dims: dict[str, int], use_head_dropout: bool = True):
+    def __init__(
+        self,
+        branches: tuple[str, ...],
+        dims: dict[str, int],
+        use_head_dropout: bool = True,
+    ):
         super().__init__()
         self.branches = branches
         self.projections = nn.ModuleDict(
             {
-                branch: nn.Sequential(nn.LayerNorm(dims[branch]), nn.Linear(dims[branch], 128), nn.GELU())
+                branch: nn.Sequential(
+                    nn.LayerNorm(dims[branch]),
+                    nn.Linear(dims[branch], 128),
+                    nn.GELU(),
+                )
                 for branch in branches
             }
         )
@@ -26,12 +35,23 @@ class MLPFusion(nn.Module):
         layers.append(nn.Linear(128, 1))
         self.head = nn.Sequential(*layers)
 
-    def _fusion_input(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]) -> torch.Tensor:
-        projected = [self.projections[b](features[b]) * available[b][:, None] for b in self.branches]
-        masks = [available[b][:, None] for b in self.branches if b != "f"]
+    def _fusion_input(
+        self,
+        features: dict[str, torch.Tensor],
+        available: dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        projected = [
+            self.projections[branch](features[branch]) * available[branch][:, None]
+            for branch in self.branches
+        ]
+        masks = [available[branch][:, None] for branch in self.branches if branch != "f"]
         return torch.cat(projected + masks, dim=1)
 
-    def forward(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]) -> torch.Tensor:
+    def forward(
+        self,
+        features: dict[str, torch.Tensor],
+        available: dict[str, torch.Tensor],
+    ) -> torch.Tensor:
         return self.head(self._fusion_input(features, available)).squeeze(1)
 
 
@@ -43,7 +63,11 @@ class SFPFusion(MLPFusion):
     def __init__(self, dims: dict[str, int]):
         super().__init__(self.BRANCHES, dims, use_head_dropout=False)
 
-    def hidden(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]) -> torch.Tensor:
+    def hidden(
+        self,
+        features: dict[str, torch.Tensor],
+        available: dict[str, torch.Tensor],
+    ) -> torch.Tensor:
         # RC corrects the pre-GELU state. Keep head indices stable for saved checkpoints.
         return self.head[0](self._fusion_input(features, available))
 

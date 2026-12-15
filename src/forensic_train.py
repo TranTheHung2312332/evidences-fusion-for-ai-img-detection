@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import io
-from contextlib import closing
 import json
+from contextlib import closing
 from itertools import islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -27,14 +27,17 @@ def _source_rows(repo: str, revision: str, columns: tuple[str, ...], cache_dir: 
     from huggingface_hub import snapshot_download
     from pyarrow.parquet import ParquetFile
 
-    snapshot = Path(snapshot_download(
-        repo_id=repo,
-        repo_type="dataset",
-        revision=revision,
-        allow_patterns=["data/train-*.parquet"],
-        cache_dir=str(cache_dir),
-        max_workers=4,
-    ))
+    snapshot = Path(
+        snapshot_download(
+            repo_id=repo,
+            repo_type="dataset",
+            revision=revision,
+            allow_patterns=["data/train-*.parquet"],
+            cache_dir=str(cache_dir),
+            max_workers=4,
+        )
+    )
+
     for shard in sorted((snapshot / "data").glob("train-*.parquet")):
         with shard.open("rb") as stream:
             parquet = ParquetFile(stream)
@@ -47,7 +50,9 @@ def _chunk_ready(path: Path, ids: np.ndarray, column_count: int, require_srs: bo
         return False
     with np.load(path, allow_pickle=False) as chunk:
         shape = (len(ids), column_count)
-        if not np.array_equal(chunk["pair_ids"], ids) or chunk["features"].shape != (*shape, F_DIM):
+        same_ids = np.array_equal(chunk["pair_ids"], ids)
+        same_shape = chunk["features"].shape == (*shape, F_DIM)
+        if not same_ids or not same_shape:
             raise ValueError(f"Training cache has unexpected pair IDs or feature shape: {path}")
         if "srs_summary" in chunk:
             if chunk["srs_summary"].shape != (*shape, len(SRS_NAMES)):
@@ -110,14 +115,23 @@ def prepare_train_forensic_cache(
 
     pending = {
         start for start, path in zip(starts, paths)
-        if not _chunk_ready(path, np.arange(start, min(start + TRAIN_CHUNK_PAIRS, pairs)), len(columns), require_srs)
+        if not _chunk_ready(
+            path,
+            np.arange(start, min(start + TRAIN_CHUNK_PAIRS, pairs)),
+            len(columns),
+            require_srs,
+        )
     }
     if not pending:
         return paths
 
     bundle = load_spai_model(
-        spai_root, weights_path, output_dir, device,
-        revision=spai_revision, download_if_missing=download_weights,
+        spai_root,
+        weights_path,
+        output_dir,
+        device,
+        revision=spai_revision,
+        download_if_missing=download_weights,
     )
     if not manifest_path.is_file():
         expected["spai_checkpoint_bytes"] = weights_path.stat().st_size

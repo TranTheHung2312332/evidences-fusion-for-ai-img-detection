@@ -20,7 +20,9 @@ from tqdm.auto import tqdm
 from transformers import AutoModel, AutoTokenizer
 
 from src.common import (
+    add_experiment_args,
     atomic_torch_save,
+    experiment_output_dir,
     get_device,
     resolve_data_dir,
     resolve_experiments_dir,
@@ -79,9 +81,7 @@ REVISION = "f30468bcfcfbfe5a38795218908eddd7c747d40e"
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train/eval SCCA baseline.")
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "eval"), default="eval")
+    add_experiment_args(parser, default_mode="eval")
     parser.add_argument("--no-resume", action="store_true")
     return parser.parse_args()
 
@@ -148,7 +148,7 @@ def main() -> None:
     weight_dir = resolve_weight_dir(root, args.weight_dir)
     expt_dir = resolve_experiments_dir(root)
 
-    out = expt_dir / (f"{BASELINE}_eval" if args.mode == "eval" else BASELINE) / "fusion"
+    out = experiment_output_dir(expt_dir, BASELINE, args.mode) / "fusion"
     pool_out = expt_dir / BASELINE / "pooling"
     weights = weight_dir / f"{BASELINE}.pt"
     frozen_features_dir = data_dir / "features" / BASELINE
@@ -366,7 +366,11 @@ def main() -> None:
         path = frozen_features_dir / f"{split}_{mode}.pt"
         if args.mode == "train" and path.is_file():
             return torch.load(path, map_location="cpu", weights_only=True)
-        chunks = [frozen_features([row["texts"] for row in rows[start : start + BATCH_SIZE]]) for start in tqdm(range(0, len(rows), BATCH_SIZE), desc=f"Encode {split}/{mode}")]
+        starts = range(0, len(rows), BATCH_SIZE)
+        chunks = [
+            frozen_features([row["texts"] for row in rows[start : start + BATCH_SIZE]])
+            for start in tqdm(starts, desc=f"Encode {split}/{mode}")
+        ]
         features = {key: torch.cat([chunk[key] for chunk in chunks]) for key in ("vectors", "valid")}
         if args.mode == "train":
             atomic_torch_save(features, path)

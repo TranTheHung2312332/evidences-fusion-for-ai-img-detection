@@ -22,7 +22,16 @@ from torch.utils.checkpoint import checkpoint as activation_checkpoint
 from tqdm.auto import tqdm
 from transformers import AutoModel, AutoTokenizer
 
-from src.common import get_device, resolve_data_dir, resolve_experiments_dir, resolve_root, resolve_weight_dir, seed_all
+from src.common import (
+    add_experiment_args,
+    experiment_output_dir,
+    get_device,
+    resolve_data_dir,
+    resolve_experiments_dir,
+    resolve_root,
+    resolve_weight_dir,
+    seed_all,
+)
 from src.provenance import GENERATORS, MASK_RATIOS, SCENARIO_RATIOS, effective_to_text
 from src.tef_common import (
     COALITION_NAMES,
@@ -72,9 +81,7 @@ REVISION = "f30468bcfcfbfe5a38795218908eddd7c747d40e"
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train/eval RCCA baseline.")
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "eval"), default="train")
+    add_experiment_args(parser)
     parser.add_argument("--no-resume", action="store_true")
     return parser.parse_args()
 
@@ -137,7 +144,7 @@ def main() -> None:
     root = resolve_root(args.root)
     data_dir = resolve_data_dir(root)
     weight_dir = resolve_weight_dir(root, args.weight_dir)
-    out = resolve_experiments_dir(root) / (f"{BASELINE}_eval" if args.mode == "eval" else BASELINE)
+    out = experiment_output_dir(resolve_experiments_dir(root), BASELINE, args.mode)
     weights = weight_dir / f"{BASELINE}.pt"
 
     seed_all(SEED)
