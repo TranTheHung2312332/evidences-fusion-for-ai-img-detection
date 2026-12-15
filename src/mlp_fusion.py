@@ -20,6 +20,7 @@ from src.common import (
     write_json,
 )
 from src.metrics import breakdown_report, metrics_for
+from src.models.fusion import MLPFusion, SFPFusion
 from src.provenance import (
     GENERATORS,
     IMAGE_COLUMNS,
@@ -46,31 +47,6 @@ WEIGHT_DECAY = 0.01
 F_DIM = 1097
 
 
-class MLPFusion(nn.Module):
-    """Late-fusion MLP over branch projections and availability masks."""
-
-    def __init__(self, branches: tuple[str, ...], dims: dict[str, int], use_head_dropout: bool = True):
-        super().__init__()
-        self.branches = branches
-        self.projections = nn.ModuleDict(
-            {
-                branch: nn.Sequential(nn.LayerNorm(dims[branch]), nn.Linear(dims[branch], 128), nn.GELU())
-                for branch in branches
-            }
-        )
-        in_dim = 128 * len(branches) + sum(1 for b in branches if b != "f")
-        layers: list[nn.Module] = [nn.Linear(in_dim, 128), nn.GELU()]
-        if use_head_dropout:
-            layers.append(nn.Dropout(0.1))
-        layers.append(nn.Linear(128, 1))
-        self.head = nn.Sequential(*layers)
-
-    def forward(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]) -> torch.Tensor:
-        projected = [self.projections[b](features[b]) * available[b][:, None] for b in self.branches]
-        masks = [available[b][:, None] for b in self.branches if b != "f"]
-        return self.head(torch.cat(projected + masks, dim=1)).squeeze(1)
-
-
 def run_mlp_baseline(
     baseline: str,
     root: Path,
@@ -83,10 +59,9 @@ def run_mlp_baseline(
     splits: tuple[str, ...] = ("validation", "test"),
 ) -> None:
     """Train and/or evaluate SF, SP, or SFP MLP fusion baseline."""
-    branches_map = {"sf": ("s", "f"), "sp": ("s", "p"), "sfp": ("s", "f", "p")}
+    branches_map = {"sf": ("s", "f"), "sp": ("s", "p"), "sfp": SFPFusion.BRANCHES}
     branches = branches_map[baseline]
     batch_size = 16 if baseline == "sfp" else 32
-    use_head_dropout = baseline != "sfp"
     provenance_modes = ("controlled",) if baseline == "sf" else ("controlled", "raw")
 
     out = expt_dir / baseline
@@ -208,6 +183,11 @@ def run_mlp_baseline(
             tokens = tokenize_provenance(p_tokenizer, [rows[i]["text"] for i in ids], device)
             vectors[ids] = pool_provenance(p_encoder, tokens)
         return vectors
+
+    def new_fusion() -> MLPFusion:
+        if baseline == "sfp":
+            return SFPFusion(dims).to(device)
+        return MLPFusion(branches, dims).to(device)
 
     def load_train_f() -> np.ndarray:
         vectors = np.empty((N_PAIRS, len(IMAGE_COLUMNS), F_DIM), dtype=np.float32)
@@ -333,7 +313,7 @@ def run_mlp_baseline(
             run.update(scenario_ratios=list(SCENARIO_RATIOS), mask_ratios=list(MASK_RATIOS))
 
         torch.manual_seed(SEED)
-        fusion = MLPFusion(branches, dims, use_head_dropout=use_head_dropout).to(device)
+        fusion = new_fusion()
         optimizer = torch.optim.AdamW(fusion.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
 
         start_epoch = start_batch = step = bad_checks = 0
@@ -446,7 +426,7 @@ def run_mlp_baseline(
     else:
         checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
 
-    fusion = MLPFusion(branches, dims, use_head_dropout=use_head_dropout).to(device)
+    fusion = new_fusion()
     fusion.load_state_dict(checkpoint["model"])
     fusion.eval()
 

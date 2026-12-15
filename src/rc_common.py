@@ -14,6 +14,7 @@ from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassificati
 
 from src.common import atomic_torch_save, display_table, get_device, write_csv, write_json
 from src.metrics import metrics_for, select_validation_threshold
+from src.models.fusion import SFPFusion
 from src.provenance import (
     GENERATORS,
     IMAGE_COLUMNS,
@@ -38,7 +39,6 @@ WEIGHT_DECAY = 0.01
 N_PAIRS = 10017
 F_DIM = 1097
 PROVENANCE_MODES = ("controlled", "raw")
-BRANCHES = ("s", "f", "p")
 
 
 @dataclass(frozen=True)
@@ -58,20 +58,6 @@ class Run:
     config: CorrectionConfig
     output: Path
     weights: Path
-
-
-class SFPFusion(nn.Module):
-    def __init__(self, dims: dict[str, int]):
-        super().__init__()
-        self.projections = nn.ModuleDict(
-            {branch: nn.Sequential(nn.LayerNorm(dims[branch]), nn.Linear(dims[branch], 128), nn.GELU()) for branch in BRANCHES}
-        )
-        self.head = nn.Sequential(nn.Linear(386, 128), nn.GELU(), nn.Linear(128, 1))
-
-    def hidden(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]) -> torch.Tensor:
-        projected = [self.projections[branch](features[branch]) * available[branch][:, None] for branch in BRANCHES]
-        masks = [available[branch][:, None] for branch in BRANCHES if branch != "f"]
-        return self.head[0](torch.cat(projected + masks, dim=1))
 
 
 class CorrectionChannel(nn.Module):
@@ -154,7 +140,7 @@ class ResidualCorrectionFusion(nn.Module):
         return self
 
     def classify(self, hidden: torch.Tensor) -> torch.Tensor:
-        return self.base.head[2](self.base.head[1](hidden)).squeeze(-1)
+        return self.base.classify(hidden)
 
     def forward_details(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]):
         base_hidden = self.base.hidden(features, available)
@@ -438,7 +424,7 @@ def run_rc_experiment(
                 "renormalize_content_attention": False,
                 "multiply_output_gate": False,
                 "residual_type": "direct_context" if cfg.direct_context else "context_only_mlp",
-                "branches": ["s", "f", "p"],
+                "branches": list(SFPFusion.BRANCHES),
                 "epochs": EPOCHS,
                 "batch_size": BATCH_SIZE,
                 "lr": LR,
