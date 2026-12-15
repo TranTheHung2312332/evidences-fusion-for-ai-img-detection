@@ -126,13 +126,15 @@ def read_train_forensic_texts(data_dir: Path, n_pairs: int = 10017) -> dict:
     forensic = {}
     chunk_pairs = manifest["chunk_pairs"]
     for start in tqdm(range(0, n_pairs, chunk_pairs), desc="Read F train", unit="chunk"):
-        with np.load(folder / "chunks" / f"{start:05d}.npz", allow_pickle=False) as data:
-            ids = np.arange(start, min(start + chunk_pairs, n_pairs))
-            for i, pair_id in enumerate(ids):
-                for j, column in enumerate(IMAGE_COLUMNS):
-                    forensic[int(pair_id), column] = forensic_text(
-                        data["features"][i, j, -1], data["srs_summary"][i, j]
-                    )
+        path = folder / "chunks" / f"{start:05d}.npz"
+        with np.load(path, allow_pickle=False) as data:
+            if "srs_summary" not in data:
+                raise ValueError(f"{path} has no SRS. Rebuild with f_baseline.py --split train.")
+            features, srs = data["features"], data["srs_summary"]
+            ids = data["pair_ids"]
+        for i, pair_id in enumerate(ids[:min(chunk_pairs, n_pairs - start)]):
+            for j, column in enumerate(IMAGE_COLUMNS):
+                forensic[int(pair_id), column] = forensic_text(features[i, j, -1], srs[i, j])
     return forensic
 
 

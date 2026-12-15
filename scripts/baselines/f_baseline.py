@@ -37,6 +37,8 @@ from src.common import (
     resolve_weight_dir,
     write_json,
 )
+from src.forensic_train import COCO_AI_PAIRS, COCO_AI_REPO, COCO_AI_REVISION, prepare_train_forensic_cache
+from src.provenance import IMAGE_COLUMNS
 from src.spai_utils import (
     SPAI_DEFAULT_REVISION,
     SRS_NAMES,
@@ -50,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="SPAI zero-shot evaluation and F feature caching.")
     parser.add_argument("--root", type=Path, default=None, help="Project root directory.")
     parser.add_argument("--weight-dir", type=Path, default=None, help="Directory containing spai.pth.")
-    parser.add_argument("--split", choices=("validation", "test"), default="test")
+    parser.add_argument("--split", choices=("train", "validation", "test"), default="test")
     parser.add_argument("--patch-batch-size", type=int, default=8)
     parser.add_argument("--save-every", type=int, default=50)
     parser.add_argument("--work-dir", type=Path, default=None, help="Local scratch directory for ZIP extraction/staging.")
@@ -76,6 +78,23 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     data_out.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
+
+    if split == "train":
+        prepare_train_forensic_cache(
+            data_out,
+            repo=COCO_AI_REPO,
+            revision=COCO_AI_REVISION,
+            columns=IMAGE_COLUMNS,
+            pairs=COCO_AI_PAIRS,
+            weights_path=weights,
+            work_dir=work_dir,
+            spai_root=spai_root,
+            output_dir=out,
+            device=get_device(),
+            patch_batch_size=args.patch_batch_size,
+            download_weights=args.download_weights,
+        )
+        return
 
     # Prefer already-extracted images under datasets/raw/<split> or datasets/<split>, else extract ZIP.
     image_root = work_dir / "spai_images" / split

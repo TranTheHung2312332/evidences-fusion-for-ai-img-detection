@@ -4,12 +4,8 @@ from __future__ import annotations
 
 import argparse
 import csv
-import io
 import json
-import os
-import shutil
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SRC_DIR = Path(__file__).resolve().parents[2]
@@ -19,7 +15,6 @@ if str(SRC_DIR) not in sys.path:
 import numpy as np
 import pandas as pd
 import torch
-from PIL import Image
 from torch import nn
 from tqdm.auto import tqdm
 from transformers import AutoConfig, AutoModel, AutoTokenizer
@@ -35,10 +30,10 @@ from src.common import (
     seed_all,
     write_json,
 )
+from src.forensic_train import TRAIN_CHUNK_PAIRS, prepare_train_forensic_cache
 from src.metrics import breakdown_report, metrics_for
 from src.provenance import (
     GENERATORS,
-    IMAGE_COLUMNS,
     SCENARIOS,
     build_epoch,
     effective_to_text,
@@ -46,7 +41,7 @@ from src.provenance import (
     pool_provenance,
     tokenize_provenance,
 )
-from spai_utils import (
+from src.spai_utils import (
     F_DIM,
     SPAI_DEFAULT_REVISION,
     decode_image,
@@ -59,7 +54,6 @@ EVAL_STEPS = 100
 SAVE_STEPS = 100
 PATIENCE = 5
 BATCH_SIZE = 32
-CHUNK_PAIRS = 32
 PATCH_BATCH_SIZE = 8
 LR = 1e-4
 
@@ -214,100 +208,25 @@ def main() -> None:
         return np.asarray(scores), metrics_for(rows, scores)
 
     def prepare_train_features() -> np.ndarray:
-        from huggingface_hub import snapshot_download
-        import pyarrow.parquet as pq
-
-        chunks = train_cache / "chunks"
-        chunks.mkdir(parents=True, exist_ok=True)
-        starts = range(0, n_pairs, CHUNK_PAIRS)
-        chunk_path = lambda start: chunks / f"{start:05d}.npz"
-        manifest = {
-            "repo": repo,
-            "revision": revision,
-            "spai_commit": spai_commit,
-            "spai_checkpoint_bytes": f_weights.stat().st_size,
-            "columns": image_columns,
-            "pairs": n_pairs,
-            "chunk_pairs": CHUNK_PAIRS,
-            "feature_dim": F_DIM,
-        }
-        write_json(train_cache / "manifest.json", manifest)
-        done = {start for start in starts if chunk_path(start).exists()}
-        if len(done) != len(starts):
-            snapshot = Path(
-                snapshot_download(
-                    repo_id=repo,
-                    repo_type="dataset",
-                    revision=revision,
-                    allow_patterns=["data/*.parquet"],
-                    cache_dir=str(work_dir / "hf_coco_ai"),
-                    max_workers=4,
-                )
-            )
-            shards = sorted((snapshot / "data").glob("train-*.parquet"))
-            stage = work_dir / "fp_train_stage"
-            stage.mkdir(exist_ok=True)
-            spai = [None]
-            uploads = []
-
-            def upload(local: Path, target: Path):
-                temporary = target.with_suffix(".tmp")
-                shutil.copyfile(local, temporary)
-                os.replace(temporary, target)
-                local.unlink()
-
-            with ThreadPoolExecutor(max_workers=1) as pool, tqdm(
-                total=n_pairs * 7,
-                initial=sum(min(CHUNK_PAIRS, n_pairs - start) * 7 for start in done),
-                desc="Cache F train",
-                unit="image",
-            ) as bar:
-                buffer, cursor = [], 0
-
-                def process(rows, start):
-                    if start in done:
-                        return
-                    if spai[0] is None:
-                        spai[0] = load_spai_model(spai_root, f_weights, out, device, revision=spai_commit)
-                    model_spai, cfg_spai, cap_spai = spai[0]
-                    features = np.empty((len(rows), 7, F_DIM), dtype=np.float32)
-                    for i, row in enumerate(rows):
-                        for j, column in enumerate(image_columns):
-                            blob = row[column]["bytes"]
-                            with Image.open(io.BytesIO(blob)) as image:
-                                logit, emb, _ = infer_spai_image(
-                                    image, model_spai, cfg_spai, cap_spai, device, patch_batch_size=PATCH_BATCH_SIZE
-                                )
-                            features[i, j] = np.concatenate((emb, np.array([logit], dtype=np.float32)))
-                            bar.update(1)
-                    local = stage / f"{start:05d}.npz"
-                    with local.open("wb") as file:
-                        np.savez(file, pair_ids=np.arange(start, start + len(rows)), features=features)
-                    uploads.append(pool.submit(upload, local, chunk_path(start)))
-                    for task in uploads:
-                        if task.done():
-                            task.result()
-
-                for shard in shards:
-                    for batch in pq.ParquetFile(shard).iter_batches(batch_size=8, columns=list(image_columns)):
-                        buffer.extend(batch.to_pylist())
-                        while len(buffer) >= CHUNK_PAIRS:
-                            process(buffer[:CHUNK_PAIRS], cursor)
-                            del buffer[:CHUNK_PAIRS]
-                            cursor += CHUNK_PAIRS
-                if buffer:
-                    process(buffer, cursor)
-                for task in uploads:
-                    task.result()
-            del spai
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-
-        print(f"F train: {n_pairs * 7} images, {len(starts)} chunks")
-        train_f = np.empty((n_pairs, 7, F_DIM), dtype=np.float32)
-        for start in tqdm(starts, desc="Load F train"):
-            with np.load(chunk_path(start), allow_pickle=False) as saved:
-                train_f[start : start + len(saved["pair_ids"])] = saved["features"]
+        paths = prepare_train_forensic_cache(
+            train_cache,
+            repo=repo,
+            revision=revision,
+            columns=image_columns,
+            pairs=n_pairs,
+            weights_path=f_weights,
+            work_dir=work_dir,
+            spai_root=spai_root,
+            output_dir=out,
+            device=device,
+            spai_revision=spai_commit,
+            patch_batch_size=PATCH_BATCH_SIZE,
+            require_srs=False,
+        )
+        train_f = np.empty((n_pairs, len(image_columns), F_DIM), dtype=np.float32)
+        for path in tqdm(paths, desc="Load F train"):
+            with np.load(path, allow_pickle=False) as saved:
+                train_f[saved["pair_ids"]] = saved["features"]
         return train_f
 
     if args.mode == "train":
@@ -322,7 +241,7 @@ def main() -> None:
             "seed": seed,
             "epochs": EPOCHS,
             "batch_size": BATCH_SIZE,
-            "chunk_pairs": CHUNK_PAIRS,
+            "chunk_pairs": TRAIN_CHUNK_PAIRS,
             "patch_batch_size": PATCH_BATCH_SIZE,
             "lr": LR,
             "selection_metric": "validation_accuracy_at_0.5",
