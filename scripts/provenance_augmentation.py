@@ -44,13 +44,18 @@ class BuildConfig:
     seed: int = 42
     dry_run: bool = False
     replace_existing: bool = False
+    model_layout: bool = False
 
     @property
     def output_metadata_dir(self) -> Path:
+        if self.model_layout:
+            return self.output_root / "raw" / "metadata"
         return self.output_root / "metadata"
 
     @property
     def provenance_dir(self) -> Path:
+        if self.model_layout:
+            return self.output_root / "features" / "p"
         return self.output_root / "provenance"
 
 PROVENANCE_COLUMNS = [
@@ -1772,9 +1777,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--test-dir', type=Path, help='Test image directory.')
     parser.add_argument('--metadata-dir', type=Path, help='Input metadata CSV directory.')
     parser.add_argument('--unsplash-manifest', type=Path, help='Path to real_unsplash.csv.')
-    parser.add_argument(
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
         '--output-root', type=Path,
         help='Output root containing provenance/ and metadata/ (default: dataset root).'
+    )
+    output.add_argument(
+        '--model-data-dir', type=Path,
+        help='Dataset directory for model inputs. Write provenance to features/p/ and CSVs to raw/metadata/.',
     )
     parser.add_argument('--exiftool', default='exiftool', help='ExifTool executable or path.')
     parser.add_argument('--exiftool-batch-size', type=int, default=80)
@@ -1808,7 +1818,8 @@ def main(argv: list[str] | None = None) -> int:
         unsplash_manifest=(
             args.unsplash_manifest or root / 'manifests' / 'real_unsplash.csv'
         ).expanduser().resolve(),
-        output_root=(args.output_root or root).expanduser().resolve(),
+        output_root=(args.model_data_dir or args.output_root or root).expanduser().resolve(),
+        model_layout=args.model_data_dir is not None,
         exiftool=args.exiftool,
         exiftool_batch_size=args.exiftool_batch_size,
         workers=args.workers,
