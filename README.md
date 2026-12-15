@@ -1,210 +1,217 @@
-<div align="center">
-<br>
-<h3>Multi-Branch AI-Generated Image Detection with Residual Correction & Text Evidence Fusion</h3>
+# Multi-Branch AI-Generated Image Detection
 
-<div class="is-size-6 publication-authors">
-  <p class="footnote">
-    Combining <b>Semantic (S)</b>, <b>Forensic (F)</b>, and <b>Provenance (P)</b> Evidence
-  </p>
-</div>
-</div>
+This project classifies an image as a photograph or an AI-generated image using three kinds of evidence. **Semantic (S)** reports describe visible details, **forensic (F)** features capture pixel-level traces, and **provenance (P)** records describe the file's origin and edit history.
 
-## Provenance Scenarios & Evaluation Benchmarks
+The main question is how much each source helps when metadata is incomplete. On the original test set, **Residual Correction (RC)** improved accuracy over the three-branch SFP model by **2.28 percentage points** with raw metadata and **3.52 points** with controlled provenance.
 
-Real-world authenticity verification rarely receives complete metadata or clean forensic cues. To systematically evaluate robustness under partial or missing provenance, this project evaluates models under **Controlled Scenarios (`P0`–`P4`)** and **Raw Metadata (`raw`)**, alongside zero-shot evaluation on **Chameleon**:
+[Results](#test-results) · [Architecture](#how-the-models-work) · [Setup](#setup) · [Evaluation](#evaluate-saved-checkpoints) · [Training](#train-from-prepared-inputs) · [Limitations](#reproducibility-limits)
 
-- **`P0` (No Provenance)**: Neither metadata nor C2PA manifest is available.
-- **`P1` (EXIF/XMP/DNG Only)**: Standard capture/software tags without C2PA.
-- **`P2` (Root C2PA)**: Active C2PA manifest with origin assertion (`digitalCapture` / `trainedAlgorithmicMedia`).
-- **`P3` (Linked Parent C2PA)**: Edited asset with resolved parent origin manifest.
-- **`P4` (Unresolved Parent C2PA)**: Edited asset whose parent origin manifest is missing.
+## Test results
 
-Images span **6 AI generators** (`sd35_image`, `sd3_image`, `sd21_image`, `sdxl_image`, `dalle_image`, `midjourney_image`) paired with real images (`coco_image`), and three metadata masking profiles (`minimal`, `standard`, `leaky`).
+These are the original notebook results from Chapter 4 of the thesis (Tables 4.8, 4.11, 4.16 and 4.21). The converted Python pipelines have yet to be benchmarked end to end.
 
-## Method
+Both evaluation settings use the same 2,500 test images. **Raw** reads metadata from the original files. **Controlled** assigns each image a provenance scenario from P0 to P4. S, F and SF ignore provenance, so their scores are identical in both settings.
 
-We investigate how **Semantic (`S`)**, **Forensic (`F`)**, and **Provenance (`P`)** signals complement one another across four model families:
+| Model | Raw accuracy | Controlled accuracy | Raw ROC-AUC | Controlled ROC-AUC |
+| --- | ---: | ---: | ---: | ---: |
+| S | 83.40% | 83.40% | 0.9202 | 0.9202 |
+| F | 76.56% | 76.56% | 0.8292 | 0.8292 |
+| P | 66.36% | 61.12% | 0.9058 | 0.6908 |
+| SF | 86.76% | 86.76% | 0.9538 | 0.9538 |
+| SP | 84.16% | 86.24% | 0.9251 | 0.9366 |
+| FP | 82.44% | 80.00% | 0.9157 | 0.8822 |
+| SFP | 90.32% | 89.16% | 0.9732 | 0.9685 |
+| JTP | 87.60% | 87.08% | 0.9495 | 0.9467 |
+| SCCA | 88.68% | 88.76% | 0.9525 | 0.9519 |
+| RCCA | 88.32% | 89.00% | 0.9521 | 0.9539 |
+| **RC** | **92.60%** | **92.68%** | **0.9819** | **0.9796** |
 
-1. **Single-Branch Baselines (`F`, `S`, `P`)**:
-   - **F (`f_baseline.py`)**: Zero-shot [SPAI](https://github.com/mever-team/spai) forensic embeddings (1,097-dim: ViT embedding + logit) and spectral-reconstruction statistics (`SRS`).
-   - **S (`s_baseline.py`)**: `microsoft/deberta-v3-xsmall` classifier trained on VLM-generated semantic inspection reports.
-   - **P (`p_baseline.py`)**: `microsoft/deberta-v3-xsmall` encoder over serialized `[PROVENANCE]` JSON blocks.
-2. **MLP Late Fusion (`FP`, `SF`, `SP`, `SFP`)**:
-   - Projects each available branch to 128 dims with `LayerNorm + Linear + GELU`, masks unavailable branches (`s`, `p`), and classifies via a 2-layer MLP head (`src/mlp_fusion.py`).
-3. **Multi-Head Residual Correction (`RC` & `RC Ablation`)**:
-   - Freezes the trained `SFP` base model and adds orthogonal-initialized multi-head cross-attention `CorrectionChannel` modules (`S` and `P` token memories with optional null-token gating) to refine the frozen `SFP` hidden state (`src/rc_common.py`).
-4. **Text Evidence Fusion (`TEF`)**:
-   - Unifies all branches into structured text (`[SEMANTIC]`, `[FORENSIC]`, `[PROVENANCE]`) encoded by frozen `answerdotai/ModernBERT-base`:
-     - **JTP**: Joint text encoding + learned `TokenPooler`.
-     - **SCCA / SCSA**: Separate coalition encoding across 7 subsets (`S, F, P, SF, SP, FP, SFP`) followed by cross-attention (`DECBlock`) or self-attention (`CoalitionSelfAttentionHead`).
-     - **RCCA / RCCG / RCSA**: Routing-table masked ModernBERT attention over branch tokens and learnable coalition/grouped pool tokens (`RoutedCoalitionHead` / `CoalitionSelfAttentionHead`).
+Accuracy uses a fixed threshold of 0.5. P assigns 0.5 to missing evidence and predicts AI only above 0.5. Other models predict AI at or above 0.5. ROC-AUC uses continuous scores.
 
-### Project Structure
+The RC row uses seed 42. Across ten seeds (42–51), full RC averaged **92.79% ± 0.37** raw and **92.81% ± 0.26** controlled accuracy at the same threshold. Removing the semantic correction channel caused the largest mean drop, 2.72 and 3.73 points respectively (Table 4.24).
 
-```
-detect_ai_image/
-├── src/                         # Shared Python modules
-│   ├── common.py                # Path resolution, seeding, atomic I/O & hashing
-│   ├── metrics.py               # Classification metrics, validation threshold & breakdowns
-│   ├── provenance.py            # EXIF/XMP/DNG/C2PA normalization & balanced epoch builder
-│   ├── spai_utils.py            # SPAI loading, DNG/RGB decoding & SRS extraction
-│   ├── mlp_fusion.py            # Shared MLPFusion training/eval for SF, SP, SFP
-│   ├── rc_common.py             # Multi-Head Residual Correction & ablation runner
-│   └── tef_common.py            # ModernBERT encoders, routing tables & TEF training loop
-├── scripts/
-│   ├── baselines/               # Single-branch, MLP fusion, RC, and Chameleon scripts
-│   └── tef/                     # TEF experiment scripts (JTP, SCCA, SCSA, RCCA, RCCG, RCSA)
-├── datasets/                    # Local datasets & cached features (ignored by git)
-├── weight/                      # Saved model checkpoints (ignored by git)
-└── experiments/                 # Evaluation metrics, predictions & summaries (ignored by git)
-```
+## How the models work
 
-## Requirements
+| Branch | Input | Representation |
+| --- | --- | --- |
+| Semantic (S) | A Gemma 4 report describing the scene, suspicious details and limits of visibility | Frozen [DeBERTa-v3-xsmall](https://huggingface.co/microsoft/deberta-v3-xsmall) with a trained pooler and classifier |
+| Forensic (F) | RGB patches from the image | Frozen [SPAI](https://github.com/mever-team/spai) produces a zero-shot score, an embedding and spectral reconstruction statistics (SRS) |
+| Provenance (P) | Selected EXIF, XMP, DNG and C2PA fields serialized as text | A separate DeBERTa-v3-xsmall encoder fine-tuned on available provenance |
 
-Tested in the following environment (other recent versions should also be compatible):
+### Late fusion and residual correction
 
-- CUDA 11.8+ (required for ModernBERT TEF experiments; recommended for SPAI/DeBERTa)
-- Python 3.10+
-- PyTorch 2.0+
+**SF, SP, FP and SFP** use the branches named by their letters. Each branch projects its features to 128 dimensions. F uses the SPAI embedding plus its logit (1,097 values in total). The model zeros out missing S or P projections and appends availability flags before an MLP predicts the AI score.
+
+**Multi-Head Residual Correction (RC)** freezes the trained SFP model. Its hidden state queries the original semantic and provenance tokens through two four-head attention channels. A null token lets a channel give little weight to the input. Each channel produces a correction vector. The frozen classifier then scores the updated state `h_SFP + ΔS + ΔP`.
+
+### Text evidence fusion (TEF)
+
+TEF converts the SPAI logit, probability and six SRS values to text and combines them with the report and provenance. All three variants use a frozen [ModernBERT-base](https://huggingface.co/answerdotai/ModernBERT-base). They consume the evidence directly and train independently of the S, P and SFP checkpoints.
+
+| Script | Method | How evidence is combined |
+| --- | --- | --- |
+| [JTP](scripts/tef/jtp_baseline.py) | Joint Text Attention Pooling | Encode the available evidence together, then learn attention weights over tokens to form one vector. |
+| [SCCA](scripts/tef/scca_baseline.py) | Separate Coalition Cross-Attention | Encode each available subset separately. Train a pooler, freeze it, then train a cross-attention classifier over the pooled vectors. |
+| [RCCA](scripts/tef/rcca_baseline.py) | Routed Coalition Cross-Attention | Use an attention mask to route evidence to seven learned pooling tokens in one encoder pass, then combine them with cross-attention. |
+
+A coalition is one of the seven nonempty subsets of the three branches (`S`, `F`, `P`, `SF`, `SP`, `FP`, `SFP`). TEF changes both the representation and the fusion method, so comparing it with SFP measures the whole system.
+
+## Data and evaluation protocol
+
+- **Training** uses 10,017 [COCO_AI](https://huggingface.co/datasets/NasrinImp/COCO_AI) records. Each contains a COCO photograph and six generated alternatives. The balanced sampler pairs each photograph with one generated image per epoch, rotating across generators.
+- **Validation and test** each contain 1,250 photographs (500 MIT-Adobe FiveK, 400 Forchheim Image Database, 350 Unsplash Lite) and 1,250 generated images from AIGenImages2026 and T2I-CoReBench. Each split covers ten generators with 125 images each. Validation and test use disjoint generator sets.
+- **Controlled provenance** ranges from missing evidence to a traceable origin. Three masking profiles (`minimal`, `standard`, `leaky`) vary how much metadata is exposed.
+
+| Scenario | Evidence available | Images per evaluation split |
+| --- | --- | ---: |
+| P0 | No provenance | 1,500 |
+| P1 | Conventional metadata without C2PA | 500 |
+| P2 | C2PA manifest with a direct origin assertion | 260 |
+| P3 | Edited image with a traceable parent manifest | 140 |
+| P4 | Edited image with an unresolved parent manifest | 100 |
 
 ## Setup
 
-First, clone the repository locally:
+Use a clean Python 3.11 environment with Git and a PyTorch build suitable for your GPU. Run commands from the repository root. A CUDA GPU is recommended, especially for the long ModernBERT sequences.
 
 ```bash
-git clone <https://github.com/TranTheHung2312332/evidences-fusion-for-ai-img-detection>
-cd detect_ai_image
+git clone https://github.com/TranTheHung2312332/evidences-fusion-for-ai-img-detection.git
+cd evidences-fusion-for-ai-img-detection
+python -m pip install -r requirements.txt sentencepiece protobuf accelerate
 ```
 
-Create an environment and install PyTorch with CUDA support, then install the required packages:
+Datasets, semantic reports, feature caches and trained checkpoints must be supplied separately. The scripts can build the image splits, provenance and forensic features. **Generating semantic reports through the API is outside this repository.**
+
+### Input files
+
+Paths below are relative to `datasets/`. For evaluation, replace `<split>` with both `validation` and `test`. Only prepare the branches used by your model.
+
+| Input | Path | Contents |
+| --- | --- | --- |
+| Split metadata | `raw/metadata/<split>.csv` | Image names, labels (0 = real, 1 = AI), sources and generators |
+| S | `features/s/<split>/reports.jsonl` | One report per image, keyed by `image_name` |
+| F | `features/f/<split>/features.npz` | SPAI features and logits. TEF also needs `srs_summary`. |
+| P | `features/p/<split>.jsonl` | Controlled and natural provenance for the same images |
+| S training | `features/s/train/reports.jsonl` | Reports keyed by `pair_id` and `image_column` |
+| F training | `features/f/train/` | `manifest.json` and `chunks/*.npz` |
+
+Keep each semantic `manifest.json` beside its reports. S training reads the train and validation manifests. P training generates controlled provenance per epoch.
+
+By default, checkpoints live in `weight/` and reports in `experiments/`. To reuse an existing project, set `DETECT_AI_ROOT` or point `DETECT_AI_DATA_DIR`, `DETECT_AI_WEIGHT_DIR` and `DETECT_AI_EXPERIMENTS_DIR` at the corresponding directories.
+
+## Evaluate saved checkpoints
+
+For **RC**, supply the four checkpoints in the RC row below and the S, F and P inputs for validation and test. This path needs no training cache.
 
 ```bash
-pip install -r requirements.txt
-```
-
-Optionally override default directory locations via environment variables (defaults point inside the repo root):
-
-```bash
-export DETECT_AI_ROOT=/path/to/detect_ai_image
-export DETECT_AI_DATA_DIR=/path/to/datasets
-export DETECT_AI_WEIGHT_DIR=/path/to/weight
-export DETECT_AI_EXPERIMENTS_DIR=/path/to/experiments
-```
-
-## Get Started
-
-### Training
-
-Because downstream fusion, Residual Correction, and TEF models depend on upstream branch checkpoints and cached features, train in the following order:
-
-1. **Forensic Features (`F`, zero-shot SPAI)**:
-
-   ```bash
-   python scripts/baselines/f_baseline.py --split validation --download-weights
-   python scripts/baselines/f_baseline.py --split test
-   ```
-
-   _(Training chunked `F` features `datasets/features/f/train/` are generated via [notebooks/preparation/f_train.ipynb](notebooks/preparation/f_train.ipynb))._
-
-2. **Single-Branch Text Encoders (`S` & `P`)**:
-
-   ```bash
-   python scripts/baselines/s_baseline.py --mode train
-   python scripts/baselines/p_baseline.py --mode train
-   ```
-
-3. **Pairwise & Full MLP Late Fusion (`FP`, `SF`, `SP`, `SFP`)**:
-
-   ```bash
-   python scripts/baselines/fp_baseline.py --mode train
-   python scripts/baselines/sf_baseline.py --mode train
-   python scripts/baselines/sp_baseline.py --mode train
-   python scripts/baselines/sfp_baseline.py --mode train
-   ```
-
-4. **Text Evidence Fusion (`TEF`)**:
-   ```bash
-   python scripts/tef/jtp_baseline.py --mode train
-   python scripts/tef/scca_baseline.py --mode train
-   python scripts/tef/scsa_baseline.py --mode train   # Requires weight/scca.pt
-   python scripts/tef/rcca_baseline.py --mode train
-   python scripts/tef/rccg_baseline.py --mode train
-   python scripts/tef/rcsa_baseline.py --mode train   # Requires weight/rcca.pt
-   ```
-
-> **Resume support:** Scripts automatically resume from saved checkpoints (pass `--resume` for `s`/`p`/`fp`/`sf`/`sp`/`sfp`/`rcsa`, or `--no-resume` to restart for `rc`/`rc_ablation`/`jtp`/`scca`/`scsa`/`rcca`/`rccg`).
-
-### Inference
-
-#### Evaluate Saved Checkpoints
-
-All baseline and TEF scripts support `--mode eval` to evaluate trained weights in `weight/` and write metrics/predictions to `experiments/`:
-
-```bash
-# Single-branch & MLP fusion baselines
-python scripts/baselines/s_baseline.py --mode eval
-python scripts/baselines/p_baseline.py --mode eval
-python scripts/baselines/fp_baseline.py --mode eval
-python scripts/baselines/sf_baseline.py --mode eval
-python scripts/baselines/sp_baseline.py --mode eval
-python scripts/baselines/sfp_baseline.py --mode eval
-
-# Residual Correction (eval generates metrics.csv; summary aggregates existing metrics.csv)
 python scripts/baselines/rc_baseline.py --mode eval
-python scripts/baselines/rc_baseline.py --mode summary
-python scripts/baselines/rc_ablation.py --mode eval
-python scripts/baselines/rc_ablation.py --mode summary
-
-# TEF models
-python scripts/tef/jtp_baseline.py --mode eval
-python scripts/tef/scca_baseline.py --mode eval
-python scripts/tef/scsa_baseline.py --mode eval
-python scripts/tef/rcca_baseline.py --mode eval
-python scripts/tef/rccg_baseline.py --mode eval
-python scripts/tef/rcsa_baseline.py --mode eval
 ```
 
-#### Single-Image Inference (`FP`)
+Open `experiments/rc_eval/summary/test_metrics_by_seed.csv`. To compare accuracy with the table above, select `metric=accuracy` and `threshold_rule=fixed_0_5`, then multiply the value by 100. The `validation` rule uses a separate threshold for each provenance mode.
+
+For other trained models, replace `--mode train` with `--mode eval` in the commands below.
+
+| Model | Files under `weight/` | Additional notes |
+| --- | --- | --- |
+| S or P | `s.pt` or `p.pt` | Use the matching branch inputs. |
+| SF | `sf.pt`, `s.pt` | Reads `features/f/train/manifest.json` even in evaluation. |
+| SP | `sp.pt`, `s.pt`, `p.pt` | No forensic cache needed. |
+| FP | `fp.pt` | Also supply `p.pt` if the P encoder is absent from the checkpoint. |
+| SFP | `sfp.pt`, `s.pt`, `p.pt` | Reads the same F manifest as SF. |
+| RC | `rc/rc.pt`, `sfp.pt`, `s.pt`, `p.pt` | The base and correction checkpoints must match. |
+| JTP, SCCA or RCCA | `jtp.pt`, `scca.pt` or `rcca.pt` | SCCA requires the fusion stage to be complete. |
+
+Evaluation writes to `experiments/<model>_eval/`, separate from training outputs. SCCA puts its final reports in `scca_eval/fusion/`. For models that use provenance, `test_predictions.csv` contains controlled predictions and `test_raw_predictions.csv` contains raw predictions.
+
+For a single image, FP runs SPAI and **marks provenance as unavailable**. This example needs the SPAI dependencies below and `spai.pth` if the FP checkpoint omits the forensic weights.
 
 ```bash
-# Single-image inference with F+P fusion
-python scripts/baselines/fp_baseline.py --mode eval --image /path/to/image.jpg
-
-Each evaluation writes `{split}_metrics.json`, `{split}_predictions.csv`, `{split}_per_generator.csv`, and `{split}_per_real_source.csv` (plus `{split}_raw_*` for raw metadata) under `experiments/<baseline>/`.
-
-### Training Set
-
-- Balanced `10,017` real/AI image pairs per epoch across 6 generators (`sd35_image`, `sd3_image`, `sd21_image`, `sdxl_image`, `dalle_image`, `midjourney_image`) sourced from [`NasrinImp/COCO_AI`](https://huggingface.co/datasets/NasrinImp/COCO_AI) (revision `f30468bcfcfbfe5a38795218908eddd7c747d40e`).
-- Controlled provenance (`P0`–`P4` with ratios `0.6 / 0.2 / 0.1 / 0.06 / 0.04`) and masking (`minimal / standard / leaky` with ratios `0.7 / 0.25 / 0.05`) are generated deterministically by `src/provenance.py`.
-
-### Validation, Test & Preparation Notebooks
-
-Place prepared data under `datasets/` with the following layout (see `notebooks/preparation/` for the original Colab data preparation pipelines):
-
+python scripts/baselines/fp_baseline.py --mode infer --image path/to/image.jpg
 ```
 
-datasets/
-├── raw/
-│ ├── metadata/{validation.csv, test.csv}
-└── features/
-├── f/{train/chunks/\*.npz, validation/features.npz, test/features.npz}
-├── s/{train, validation, test}/reports.jsonl
-└── p/{validation.jsonl, test.jsonl}
+## Train from prepared inputs
 
-````
+### 1. Build missing inputs
 
-## Acknowledgement
+Skip any step whose outputs you already have. To rebuild the validation and test images and provenance, install ExifTool on your system and make sure `exiftool` is on your PATH. The dataset builder downloads large archives and may require `HF_TOKEN` for access.
 
-This repository builds upon [SPAI](https://github.com/mever-team/spai), [DeBERTa-v3](https://huggingface.co/microsoft/deberta-v3-xsmall), [ModernBERT](https://huggingface.co/answerdotai/ModernBERT-base), [`NasrinImp/COCO_AI`](https://huggingface.co/datasets/NasrinImp/COCO_AI), and the [Chameleon](https://github.com/shilinyan99/AIDE) benchmark. Thanks to the authors for releasing their code, models, and datasets.
+```bash
+python -m pip install datasets requests c2pa-python
+python scripts/build_dataset.py all --output-dir datasets/raw
+python scripts/provenance_augmentation.py --dataset-root datasets/raw --model-data-dir datasets
+```
+
+For SPAI extraction, install the additional packages used by the forensic notebooks. The F script reads images from `datasets/raw/<split>/` or `datasets/raw/<split>.zip`. It downloads COCO_AI separately for training.
+
+```bash
+python -m pip install pyarrow timm==0.9.16 yacs ftfy regex seaborn scipy einops
+python -m pip install --no-deps git+https://github.com/openai/CLIP.git
+python scripts/baselines/f_baseline.py --split validation --download-weights
+python scripts/baselines/f_baseline.py --split test
+python scripts/baselines/f_baseline.py --split train
+```
+
+F uses a frozen model. Validation and test write zero-shot metrics to `experiments/spai_zero_shot/<split>/`. The train command builds the feature cache and can regenerate chunks missing SRS for TEF.
+
+### 2. Train the branches and fusion models
+
+For the shortest path to RC, train S and P, then SFP, then RC. The pairwise models are independent comparisons.
+
+```bash
+python scripts/baselines/s_baseline.py --mode train
+python scripts/baselines/p_baseline.py --mode train
+python scripts/baselines/sfp_baseline.py --mode train
+python scripts/baselines/rc_baseline.py --mode train
+```
+
+```bash
+python scripts/baselines/sf_baseline.py --mode train
+python scripts/baselines/sp_baseline.py --mode train
+python scripts/baselines/fp_baseline.py --mode train
+```
+
+FP training reads both `weight/p.pt` and `experiments/p/run_config.json`. Keep both files in their original directories.
+
+### 3. Run independent comparisons
+
+Run any TEF model once the S reports, F features with SRS and evaluation provenance are available.
+
+```bash
+python scripts/tef/jtp_baseline.py --mode train
+python scripts/tef/scca_baseline.py --mode train
+python scripts/tef/rcca_baseline.py --mode train
+```
+
+The optional RC ablation runs seven configurations across ten seeds (70 runs). It reuses the frozen SFP model.
+
+```bash
+python scripts/baselines/rc_ablation.py --mode train
+python scripts/baselines/rc_ablation.py --mode summary
+```
+
+RC and its ablation support `--mode summary` to aggregate existing training reports. Evaluation generates its own summary under the corresponding `_eval` directory.
+
+S, P and the four MLP models resume training with `--resume`. RC, its ablation and TEF resume by default. Use `--no-resume` to start those runs again.
+
+## Reproducibility limits
+
+- **Hardware and software.** The original experiments ran on Google Colab. The S, F and SF notebooks record an NVIDIA T4. The RC and TEF notebooks record GPU runtimes without a specific model. Mixed precision, GPU kernels and batch sizes can change scores near the decision threshold.
+- **Library versions.** The RC and TEF notebooks installed `transformers==4.48.3` and `tokenizers==0.21.4`. The Python project declares `transformers>=4.57` in [requirements.txt](requirements.txt). TEF calls internal ModernBERT functions, so check compatibility before a long run. The requirements file does not lock the original environment.
+- **Semantic reports.** The original evaluation reports used `gemma-4-26b-a4b-it` through the Gemini API. Service updates and request batching can change the generated text even at temperature zero. Reuse the original JSONL files and verify their manifest hashes for a direct comparison.
+- **Data and caches.** Keep the image split, provenance assignments, feature caches and checkpoints from the same experiment. When changing inputs or encoders, use fresh cache and output directories. For SCCA training, use a fresh `features/scca/` directory when the pooler changes.
+
+## Code layout
+
+- [scripts/baselines/](scripts/baselines/) contains the single-branch, late fusion and RC commands. [scripts/tef/](scripts/tef/) contains the three text fusion commands.
+- [src/](src/) holds shared data loading, feature extraction, metrics and experiment logic. [fusion.py](src/models/fusion.py) defines the SFP model used by both [late fusion](src/mlp_fusion.py) and [residual correction](src/rc_common.py).
+- [build_dataset.py](scripts/build_dataset.py) and [provenance_augmentation.py](scripts/provenance_augmentation.py) prepare the evaluation data.
 
 ## Citation
 
-If you find this repository helpful in your research, please consider citing:
-
 ```bibtex
 @misc{detect_ai_image,
-  title={Multi-Branch AI-Generated Image Detection with Residual Correction and Text Evidence Fusion},
-  year={2026},
-  howpublished={\url{<your-repo-url>}}
+  title = {Multi-Branch AI-Generated Image Detection with Residual Correction and Text Evidence Fusion},
+  year = {2026},
+  url = {https://github.com/TranTheHung2312332/evidences-fusion-for-ai-img-detection}
 }
-````
+```
