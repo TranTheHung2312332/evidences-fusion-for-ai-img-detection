@@ -97,7 +97,7 @@ def main() -> None:
     root = resolve_root(args.root)
     data_dir = resolve_data_dir(root)
     weight_dir = resolve_weight_dir(root, args.weight_dir)
-    out = resolve_experiments_dir(root) / BASELINE
+    out = resolve_experiments_dir(root) / (f"{BASELINE}_eval" if args.mode == "eval" else BASELINE)
     weights = weight_dir / f"{BASELINE}.pt"
     last_weights = weight_dir / f"{BASELINE}_last.pt"
 

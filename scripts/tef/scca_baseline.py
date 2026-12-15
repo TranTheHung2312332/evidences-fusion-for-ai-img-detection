@@ -148,7 +148,7 @@ def main() -> None:
     weight_dir = resolve_weight_dir(root, args.weight_dir)
     expt_dir = resolve_experiments_dir(root)
 
-    out = expt_dir / BASELINE / "fusion"
+    out = expt_dir / (f"{BASELINE}_eval" if args.mode == "eval" else BASELINE) / "fusion"
     pool_out = expt_dir / BASELINE / "pooling"
     weights = weight_dir / f"{BASELINE}.pt"
     frozen_features_dir = data_dir / "features" / BASELINE
@@ -160,9 +160,11 @@ def main() -> None:
 
     checkpoint = None
     p_budget = P_TOKEN_BUDGET
-    if (args.mode == "eval" or (resume and weights.is_file())) and weights.is_file():
+    if args.mode == "eval" or (resume and weights.is_file()):
         checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
         p_budget = checkpoint["run_config"].get("provenance_token_budget", p_budget)
+        if args.mode == "eval" and checkpoint["run_config"].get("stage") == "pooling":
+            raise ValueError(f"SCCA evaluation requires a fusion checkpoint: {weights}")
 
     tokenizer = AutoTokenizer.from_pretrained(DEFAULT_MODEL_ID, revision=DEFAULT_MODEL_REVISION, padding_side="right")
     backbone = (
@@ -325,20 +327,21 @@ def main() -> None:
         pooler = pool_model.pooler.eval().requires_grad_(False)
         del pool_model
     else:
-        pool_extra = {
-            key: checkpoint[key]
-            for key in (
-                "pooler",
-                "pool_classifier",
-                "pool_head_config",
-                "pooling_run_config",
-                "pooling_step",
-                "pooling_epoch",
-                "pooling_validation_controlled_accuracy",
-            )
-        }
+        if args.mode == "train":
+            pool_extra = {
+                key: checkpoint[key]
+                for key in (
+                    "pooler",
+                    "pool_classifier",
+                    "pool_head_config",
+                    "pooling_run_config",
+                    "pooling_step",
+                    "pooling_epoch",
+                    "pooling_validation_controlled_accuracy",
+                )
+            }
         pooler = TokenPooler(embed_dim, POOL_DIM).to(device)
-        pooler.load_state_dict(pool_extra["pooler"])
+        pooler.load_state_dict(checkpoint["pooler"])
         pooler.eval().requires_grad_(False)
 
     cached_epoch = None
@@ -361,11 +364,12 @@ def main() -> None:
 
     def split_vectors(split: str, mode: str, rows: list[dict]):
         path = frozen_features_dir / f"{split}_{mode}.pt"
-        if path.is_file():
+        if args.mode == "train" and path.is_file():
             return torch.load(path, map_location="cpu", weights_only=True)
         chunks = [frozen_features([row["texts"] for row in rows[start : start + BATCH_SIZE]]) for start in tqdm(range(0, len(rows), BATCH_SIZE), desc=f"Encode {split}/{mode}")]
         features = {key: torch.cat([chunk[key] for chunk in chunks]) for key in ("vectors", "valid")}
-        atomic_torch_save(features, path)
+        if args.mode == "train":
+            atomic_torch_save(features, path)
         return features
 
     def epoch_features(epoch: int):
@@ -406,8 +410,8 @@ def main() -> None:
             )
         return np.asarray(scores)
 
-    validation_features = split_vectors("validation", "controlled", validation)
     if args.mode == "train":
+        validation_features = split_vectors("validation", "controlled", validation)
         run = run_cfg(
             "fusion",
             EPOCHS,

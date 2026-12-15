@@ -137,7 +137,7 @@ def main() -> None:
     root = resolve_root(args.root)
     data_dir = resolve_data_dir(root)
     weight_dir = resolve_weight_dir(root, args.weight_dir)
-    out = resolve_experiments_dir(root) / BASELINE
+    out = resolve_experiments_dir(root) / (f"{BASELINE}_eval" if args.mode == "eval" else BASELINE)
     weights = weight_dir / f"{BASELINE}.pt"
 
     seed_all(SEED)
@@ -147,7 +147,7 @@ def main() -> None:
 
     checkpoint = None
     p_budget = P_TOKEN_BUDGET
-    if (args.mode == "eval" or resume) and weights.is_file():
+    if args.mode == "eval" or (resume and weights.is_file()):
         checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
         p_budget = checkpoint["run_config"].get("provenance_token_budget", p_budget)
 
