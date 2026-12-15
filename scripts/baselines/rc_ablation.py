@@ -28,10 +28,10 @@ CONFIGURATIONS = {
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train/summarize RC ablation runs.")
+    parser = argparse.ArgumentParser(description="Train/evaluate/summarize RC ablation runs.")
     parser.add_argument("--root", type=Path, default=None)
     parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "summary"), default="train")
+    parser.add_argument("--mode", choices=("train", "eval", "summary"), default="train")
     parser.add_argument("--no-resume", action="store_true")
     return parser.parse_args()
 
@@ -43,7 +43,7 @@ def main() -> None:
     weight_dir = resolve_weight_dir(root, args.weight_dir)
     expt_dir = resolve_experiments_dir(root)
 
-    expt_out = expt_dir / "rc_ablation"
+    expt_out = expt_dir / ("rc_ablation_eval" if args.mode == "eval" else "rc_ablation")
     weight_root = weight_dir / "rc_ablation"
     runs = [
         Run(

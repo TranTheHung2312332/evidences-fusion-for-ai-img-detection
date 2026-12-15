@@ -15,10 +15,10 @@ from src.rc_common import CorrectionConfig, Run, run_rc_experiment
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train/summarize Multi-Head Residual Correction baseline.")
+    parser = argparse.ArgumentParser(description="Train/evaluate/summarize Multi-Head Residual Correction baseline.")
     parser.add_argument("--root", type=Path, default=None)
     parser.add_argument("--weight-dir", type=Path, default=None)
-    parser.add_argument("--mode", choices=("train", "summary"), default="train")
+    parser.add_argument("--mode", choices=("train", "eval", "summary"), default="train")
     parser.add_argument("--no-resume", action="store_true")
     return parser.parse_args()
 
@@ -30,7 +30,7 @@ def main() -> None:
     weight_dir = resolve_weight_dir(root, args.weight_dir)
     expt_dir = resolve_experiments_dir(root)
 
-    out_dir = expt_dir / "rc"
+    out_dir = expt_dir / ("rc_eval" if args.mode == "eval" else "rc")
     run = Run(
         name="full",
         seed=42,
