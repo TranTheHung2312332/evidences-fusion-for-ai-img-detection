@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Detect AI Image — Multi-Branch Forensic Demo</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <h1>Detect AI Image</h1>
+        </div>
+      </header>
+
+      <div class="notice-banner hidden" id="spaiNotice">
+        <div class="notice-content">
+          <strong>SPAI Forensic Backbone (F) chưa được cài đặt đầy đủ</strong>
+          <span id="spaiNoticeText"></span>
+          <div class="notice-cmd">
+            <code>python web_demo/setup_spai.py</code>
+          </div>
+        </div>
+      </div>
+
+      <main class="main-grid">
+        <section class="panel left-panel">
+          <div class="panel-header">
+            <div>
+              <p class="section-kicker">CONFIGURATION</p>
+              <h2>Phân tích ảnh</h2>
+            </div>
+            <button type="button" class="btn-ghost btn-sm" id="clearBtn">
+              Làm mới
+            </button>
+          </div>
+
+          <div class="dropzone" id="dropzone" tabindex="0">
+            <input
+              type="file"
+              id="fileInput"
+              accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.dng,image/*"
+              hidden
+            />
+            <div class="dropzone-empty" id="dropzoneEmpty">
+              <div class="upload-mark">IMAGE INPUT</div>
+              <p class="drop-title">
+                Kéo thả ảnh vào đây hoặc nhấn để chọn file
+              </p>
+              <p class="drop-hint">
+                Hỗ trợ JPEG, PNG, WebP, TIFF, DNG (tối đa 50 MB) · Giữ nguyên
+                metadata gốc · Hoặc nhấn Ctrl+V để dán ảnh
+              </p>
+            </div>
+            <div class="preview-wrap hidden" id="previewWrap">
+              <img id="previewImg" alt="Uploaded preview" />
+              <div class="preview-meta" id="previewMeta"></div>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title-row">
+              <label class="block-label">Mô hình</label>
+              <div class="preset-actions"></div>
+            </div>
+            <div class="model-grid" id="modelGrid"></div>
+          </div>
+
+          <div id="geminiFields" class="sub-fields">
+            <div class="field-row">
+              <div class="field">
+                <label for="vlmModel">Mô hình VLM</label>
+                <select id="vlmModel">
+                  <option value="gemma-4-26b-a4b-it" selected>
+                    gemma-4-26b-a4b-it
+                  </option>
+                  <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="geminiKey"
+                  >Google AI Studio API key
+                  <span class="hint-inline" id="envKeyBadge"></span
+                ></label>
+                <input
+                  type="password"
+                  id="geminiKey"
+                  placeholder="Dán key"
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div id="manualFields" class="sub-fields hidden">
+            <div class="field-header-inline">
+              <label for="manualReport">Báo cáo Semantic (3 phần)</label>
+              <button
+                type="button"
+                class="btn-ghost btn-xs"
+                id="fillSampleReport"
+              >
+                Chèn mẫu chuẩn
+              </button>
+            </div>
+            <textarea
+              id="manualReport"
+              rows="6"
+              placeholder="SCENE SUMMARY&#10;...&#10;&#10;SUSPICIOUS OBSERVATIONS&#10;- ...&#10;&#10;OBSERVATION LIMITATIONS&#10;- ..."
+            ></textarea>
+          </div>
+
+          <div class="section-block">
+            <label class="block-label">Ngưỡng &amp; tùy chọn</label>
+            <div class="field-row">
+              <div class="field">
+                <label for="thresholdMode">Ngưỡng phân loại</label>
+                <select id="thresholdMode">
+                  <option value="raw" selected>
+                    Raw (thực tế)
+                  </option>
+                  <option value="controlled">
+                    Controlled (validation)
+                  </option>
+                  <option value="0.5">Cố định 0.50</option>
+                </select>
+              </div>
+            </div>
+            <div class="checks-stack">
+              <label class="checkbox-row">
+                <input type="checkbox" id="enableDeltaS" checked />
+                <span>Áp dụng hiệu chỉnh ΔS</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="enableDeltaP" checked />
+                <span>Áp dụng hiệu chỉnh ΔP</span>
+              </label>
+            </div>
+          </div>
+
+          <div
+            class="semantic-api-notice hidden"
+            id="semanticApiNotice"
+            role="alert"
+          >
+            <strong id="semanticApiNoticeTitle">Semantic API không khả dụng</strong>
+            <span id="semanticApiNoticeText"></span>
+          </div>
+          <button type="button" class="btn-primary" id="analyzeBtn" disabled>
+            <span class="btn-text">Phân tích &amp; Dự đoán</span>
+            <span class="spinner hidden" id="analyzeSpinner"></span>
+          </button>
+          <div class="error-box hidden" id="errorBox"></div>
+        </section>
+
+        <!-- RIGHT COLUMN: RESULTS -->
+        <section class="panel right-panel">
+          <div id="emptyResults" class="empty-state">
+            <p class="section-kicker">ANALYSIS OUTPUT</p>
+            <h3>Kết quả phân tích sẽ hiển thị tại đây</h3>
+            <p>
+              Chọn ảnh để xem điểm RC, kết luận và các thông tin giải thích.
+            </p>
+          </div>
+
+          <div id="resultsContent" class="hidden">
+            <div id="warningsBox" class="warnings-box hidden"></div>
+
+            <!-- HERO VERDICT -->
+            <div class="verdict-card" id="verdictCard">
+              <div class="verdict-left">
+                <div class="verdict-eyebrow" id="primaryModelLabel">
+                  PRIMARY MODEL
+                </div>
+                <div class="verdict-badge" id="verdictBadge">—</div>
+                <div class="verdict-meta" id="verdictMeta"></div>
+              </div>
+              <div class="verdict-gauge">
+                <div class="gauge-value" id="gaugeValue">0.0%</div>
+                <div class="gauge-label">P(AI-Generated)</div>
+                <div class="gauge-track">
+                  <div class="gauge-fill" id="gaugeFill"></div>
+                  <div
+                    class="gauge-threshold"
+                    id="gaugeThreshold"
+                    title="Decision threshold"
+                  ></div>
+                </div>
+                <div class="gauge-scale">
+                  <span>0% Real</span>
+                  <span id="thresholdText">Ngưỡng: 50.0%</span>
+                  <span>100% AI</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- MODEL COMPARISON -->
+            <div class="subcard">
+              <div class="subcard-head">
+                <h3>Kết quả mô hình RC</h3>
+                <span class="muted-text" id="elapsedBadge"></span>
+              </div>
+              <div class="table-wrap">
+                <table class="compare-table" id="compareTable">
+                  <thead>
+                    <tr>
+                      <th>Mô hình</th>
+                      <th>P(AI)</th>
+                      <th>Ngưỡng</th>
+                      <th>Kết luận</th>
+                      <th>Ghi chú</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+
+
+            <div class="subcard hidden" id="historyCard">
+              <div class="subcard-head">
+                <h3>Lịch sử trong phiên</h3>
+              </div>
+              <div class="history-list" id="historyList"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+      </main>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>
