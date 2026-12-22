@@ -1,16 +1,43 @@
+
 from __future__ import annotations
 
 import base64
 import io
-import logging
 import os
 import re
 import time
+import logging
+import codecs
+import json
+
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
-import requests
 from PIL import Image, ImageOps
+
+WORKER_URL = os.getenv(
+    "WORKER_URL",
+    "https://hello-ai.tranthehung0511no3.workers.dev",
+).strip()
+DEFAULT_VLM_MODEL = "gemma-4-26B-A4B-it"
+
+MAX_SIDE = 2048
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+MAX_RETRIES = 3
+MAX_CONNECT_TIMEOUT_SECONDS = 15
+MAX_READ_TIMEOUT_SECONDS = 240
+
+RETRY_SECONDS = 2
+
+SEMANTIC_HEADINGS = (
+    "SCENE SUMMARY",
+    "SUSPICIOUS OBSERVATIONS",
+    "OBSERVATION LIMITATIONS",
+)
 
 SEMANTIC_PROMPT = """
 You are the semantic-evidence branch. Inspect only visible pixels;
@@ -63,97 +90,89 @@ OBSERVATION LIMITATIONS
 - Some small objects in the background are too distant to inspect reliably.
 """
 
-DEFAULT_VLM_MODEL = "gemma-4-26b-a4b-it"
-MAX_SIDE = 2048
-MAX_OUTPUT_TOKENS = 8192
-GEMINI_CONNECT_TIMEOUT_SECONDS = 15
-DEFAULT_GEMINI_READ_TIMEOUT_SECONDS = 240
-GEMINI_MAX_RETRIES = 6
-GEMINI_RETRY_BASE_DELAY_SECONDS = 1
-GEMINI_RETRY_MAX_DELAY_SECONDS = 30
-SEMANTIC_HEADINGS = (
-    "SCENE SUMMARY",
-    "SUSPICIOUS OBSERVATIONS",
-    "OBSERVATION LIMITATIONS",
-)
-
-PUBLIC_URL="https://fails-frontier-rom-delayed.trycloudflare.com"
-
-
 class _SemanticResponseError(ValueError):
-    def __init__(self, message: str, *, retryable: bool) -> None:
+    def __init__(self, message: str, *, retryable: bool):
         super().__init__(message)
         self.retryable = retryable
 
 
-def prepare_clean_png(path: Path, max_side: int = MAX_SIDE) -> bytes:
-    """Decode RGB image without metadata as PNG bytes (matches build_sematic_reports.ipynb)."""
+class _WorkerHTTPError(RuntimeError):
+    def __init__(self, message: str, *, retryable: bool):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def prepare_clean_png(
+    path: Path,
+    max_side: int = MAX_SIDE,
+) -> bytes:
+
     original = path.read_bytes()
+
     if path.suffix.lower() == ".dng":
         import rawpy
 
         with rawpy.imread(io.BytesIO(original)) as raw:
-            image = Image.fromarray(raw.postprocess(use_camera_wb=True, output_bps=8))
+            image = Image.fromarray(
+                raw.postprocess(
+                    use_camera_wb=True,
+                    output_bps=8,
+                )
+            )
     else:
         with Image.open(io.BytesIO(original)) as src:
             rgba = ImageOps.exif_transpose(src).convert("RGBA")
-            image = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
-    image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+
+            image = Image.alpha_composite(
+                Image.new("RGBA", rgba.size, "white"),
+                rgba,
+            ).convert("RGB")
+
+    image.thumbnail(
+        (max_side, max_side),
+        Image.Resampling.LANCZOS,
+    )
+
     clean = Image.new("RGB", image.size)
     clean.paste(image)
+
     buf = io.BytesIO()
     clean.save(buf, format="PNG")
+
     data = buf.getvalue()
-    if len(data) > 13_500_000:
-        # Shrink slightly if PNG exceeds Google AI Studio inline payload limit
-        clean.thumbnail((1536, 1536), Image.Resampling.LANCZOS)
+
+    if len(data) > MAX_IMAGE_BYTES:
+        clean.thumbnail(
+            (1536, 1536),
+            Image.Resampling.LANCZOS,
+        )
+
         buf = io.BytesIO()
         clean.save(buf, format="PNG")
         data = buf.getvalue()
+
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError(
+            "Ảnh sau xử lý vẫn vượt quá giới hạn 8 MiB."
+        )
+
     return data
 
 
-def _extract_report_text(body: dict[str, Any]) -> tuple[str, str | None]:
-    candidates = body.get("candidates") or []
-    if not candidates:
-        block_reason = (body.get("promptFeedback") or {}).get("blockReason")
-        if block_reason:
-            raise _SemanticResponseError(
-                f"Gemini returned no candidates; prompt block reason: {block_reason}.",
-                retryable=False,
-            )
+def validate_semantic_report(value: str) -> str:
+
+    value = value.strip()
+
+    if not value:
         raise _SemanticResponseError(
-            "Gemini returned no candidates or semantic text.",
+            "returned an empty response.",
             retryable=True,
         )
 
-    candidate = candidates[0]
-    finish = candidate.get("finishReason")
-    if finish == "MAX_TOKENS":
-        raise _SemanticResponseError(
-            "Gemini semantic report was truncated (finishReason=MAX_TOKENS).",
-            retryable=True,
-        )
-    if finish and finish != "STOP":
-        raise _SemanticResponseError(
-            f"VLM stopped with finishReason={finish}",
-            retryable=False,
-        )
-    parts = candidate.get("content", {}).get("parts", [])
-    value = "".join(p.get("text", "") for p in parts if not p.get("thought", False)).strip()
-    if not value:
-        details = [f"finishReason={finish or 'unknown'}", f"parts={len(parts)}"]
-        thought_parts = sum(1 for part in parts if part.get("thought") and part.get("text"))
-        if thought_parts:
-            details.append(f"thoughtParts={thought_parts}")
-        raise _SemanticResponseError(
-            f"Gemini returned no final semantic text ({', '.join(details)}).",
-            retryable=True,
-        )
     if len(value) > 20_000:
         raise _SemanticResponseError(
-            f"Gemini semantic report is too long ({len(value)} characters; maximum is 20000).",
-            retryable=True,
+            "Semantic report exceeds 20000 characters.",
+            retryable=False,
         )
 
     lines = [
@@ -161,146 +180,276 @@ def _extract_report_text(body: dict[str, Any]) -> tuple[str, str | None]:
         for line in value.splitlines()
         if not re.fullmatch(r"\s*```.*\s*", line)
     ]
-    sections: list[tuple[int, str, str]] = []
+
+    sections = []
+
     for index, line in enumerate(lines):
+
         normalized = re.sub(r"[*_]", "", line).strip()
-        normalized = re.sub(r"^#{1,6}\s*", "", normalized).strip()
+        normalized = re.sub(
+            r"^#{1,6}\s*",
+            "",
+            normalized,
+        ).strip()
+
         for heading in SEMANTIC_HEADINGS:
-            if normalized.casefold() == heading.casefold() or normalized.casefold() == f"{heading}:".casefold():
+
+            if (
+                normalized.casefold() == heading.casefold()
+                or normalized.casefold()
+                == f"{heading}:".casefold()
+            ):
                 sections.append((index, heading, ""))
                 break
+
             prefix = f"{heading}:"
-            if normalized.casefold().startswith(prefix.casefold()):
-                sections.append((index, heading, normalized[len(prefix):].strip()))
+
+            if normalized.casefold().startswith(
+                prefix.casefold()
+            ):
+                sections.append(
+                    (
+                        index,
+                        heading,
+                        normalized[len(prefix):].strip(),
+                    )
+                )
                 break
 
     found = [heading for _, heading, _ in sections]
-    missing = [heading for heading in SEMANTIC_HEADINGS if heading not in found]
+
+    missing = [
+        heading
+        for heading in SEMANTIC_HEADINGS
+        if heading not in found
+    ]
+
     if missing:
         raise _SemanticResponseError(
-            f"Gemini report is missing required section(s): {', '.join(missing)}.",
+            "Missing report sections: "
+            + ", ".join(missing),
             retryable=True,
         )
-    duplicates = [heading for heading in SEMANTIC_HEADINGS if found.count(heading) > 1]
-    if duplicates:
-        raise _SemanticResponseError(
-            f"Gemini report repeats section(s): {', '.join(duplicates)}.",
-            retryable=True,
-        )
+
     if found != list(SEMANTIC_HEADINGS):
         raise _SemanticResponseError(
-            "Gemini report sections are not in the required order.",
+            "Report sections are duplicated or out of order.",
             retryable=True,
         )
 
-    normalized_sections: list[str] = []
+    normalized_sections = []
+
     for position, (start, heading, inline_text) in enumerate(sections):
-        end = sections[position + 1][0] if position + 1 < len(sections) else len(lines)
+
+        end = (
+            sections[position + 1][0]
+            if position + 1 < len(sections)
+            else len(lines)
+        )
+
         content = "\n".join(
-            ([inline_text] if inline_text else []) + lines[start + 1:end]
+            ([inline_text] if inline_text else [])
+            + lines[start + 1:end]
         ).strip()
+
         if not content:
             raise _SemanticResponseError(
-                f"Gemini report section '{heading}' is empty.",
+                f"Empty report section: {heading}",
                 retryable=True,
             )
-        normalized_sections.append(f"{heading}\n{content}")
 
-    return "\n\n".join(normalized_sections), body.get("modelVersion")
+        normalized_sections.append(
+            f"{heading}\n{content}"
+        )
+
+    return "\n\n".join(normalized_sections)
+
+
+def call_worker(
+    png_bytes: bytes,
+    prompt: str,
+    thinking: bool = False,
+    api_key: str | None = None,
+) -> str:
+
+    if not WORKER_URL:
+        raise ValueError("WORKER_URL is missing.")
+
+    parsed = urlsplit(WORKER_URL)
+
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Invalid HTTPS Worker URL.")
+
+    if len(png_bytes) > MAX_IMAGE_BYTES:
+        raise ValueError("Image exceeds 8 MiB.")
+
+    image_base64 = base64.b64encode(
+        png_bytes
+    ).decode("ascii")
+
+    payload = {
+        "prompt": prompt,
+        "image": f"data:image/png;base64,{image_base64}",
+        "thinking": thinking,
+    }
+
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "text/plain",
+        "User-Agent": "SemanticClient/1.0",
+        "Accept-Encoding": "identity",
+    }
+
+    token = (
+        (api_key or "").strip()
+        or os.getenv("API_KEY", "").strip()
+    )
+
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    request = Request(
+        WORKER_URL,
+        data=json.dumps(
+            payload,
+            ensure_ascii=False,
+        ).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+
+    timeout = int(
+        os.getenv(
+            "MAX_READ_TIMEOUT_SECONDS",
+            str(MAX_READ_TIMEOUT_SECONDS),
+        )
+    )
+
+    if timeout <= 0:
+        raise ValueError("Invalid read timeout.")
+
+    chunks = []
+    decoder = codecs.getincrementaldecoder("utf-8")()
+
+    try:
+        with urlopen(
+            request,
+            timeout=timeout,
+        ) as response:
+
+            content_type = response.headers.get_content_type()
+
+            if content_type != "text/plain":
+                raise RuntimeError(
+                    f"Expected text/plain, received {content_type}."
+                )
+
+            while True:
+                chunk = response.read1(4096)
+
+                if not chunk:
+                    break
+
+                text = decoder.decode(chunk)
+
+                if text:
+                    chunks.append(text)
+
+            tail = decoder.decode(b"", final=True)
+
+            if tail:
+                chunks.append(tail)
+
+    except HTTPError as exc:
+
+        detail = exc.read(2048).decode(
+            "utf-8",
+            errors="replace",
+        )
+
+        ray = exc.headers.get("CF-Ray", "unknown")
+
+        raise _WorkerHTTPError(
+            f"Worker HTTP {exc.code} "
+            f"(CF-Ray: {ray}): {detail}",
+            retryable=exc.code in (408, 429, 500, 502, 503, 504),
+        ) from exc
+
+    except URLError as exc:
+
+        raise RuntimeError(
+            f"Cannot connect to Worker: {exc.reason}"
+        ) from exc
+
+    return "".join(chunks).strip()
 
 
 def generate_semantic_report(
     image_path: Path,
     api_key: str | None = None,
-    model_id: str = DEFAULT_VLM_MODEL,
+    model_id: str | None = None,
+    thinking: bool = False,
 ) -> dict[str, Any]:
-    key = (api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
-    if not key:
-        raise ValueError(
-            "No Gemini/Google AI Studio API key provided. Enter an API key in the UI, set GEMINI_API_KEY, paste a manual report, or choose Skip Semantic."
-        )
+
     png_bytes = prepare_clean_png(image_path)
-    payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {"text": SEMANTIC_PROMPT},
-                    {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png_bytes).decode("ascii")}},
-                ],
-            }
-        ],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": MAX_OUTPUT_TOKENS},
-    }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
-    # url = PUBLIC_URL
-    try:
-        read_timeout = int(
-            os.environ.get(
-                "GEMINI_READ_TIMEOUT_SECONDS",
-                str(DEFAULT_GEMINI_READ_TIMEOUT_SECONDS),
-            )
-        )
-    except ValueError as exc:
-        raise ValueError("GEMINI_READ_TIMEOUT_SECONDS must be a positive integer.") from exc
-    if read_timeout <= 0:
-        raise ValueError("GEMINI_READ_TIMEOUT_SECONDS must be a positive integer.")
 
-    last_error: Exception | None = None
-    for attempt in range(GEMINI_MAX_RETRIES + 1):
+    last_error = None
+
+    for attempt in range(MAX_RETRIES + 1):
+
         try:
-            resp = requests.post(
-                url,
-                json=payload,
-                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                timeout=(GEMINI_CONNECT_TIMEOUT_SECONDS, read_timeout),
-            )
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
-            last_error = exc
-        else:
-            if resp.status_code != 200:
-                detail = resp.text[:600]
-                message = f"Google AI Studio API error (HTTP {resp.status_code}): {detail}"
-                if resp.status_code not in (408, 429, 500, 502, 503, 504):
-                    raise RuntimeError(message)
-                last_error = RuntimeError(message)
-            else:
-                try:
-                    body = resp.json()
-                except ValueError as exc:
-                    last_error = RuntimeError(
-                        f"Google AI Studio returned invalid JSON: {exc}"
-                    )
-                else:
-                    try:
-                        report, model_version = _extract_report_text(body)
-                    except _SemanticResponseError as exc:
-                        if not exc.retryable:
-                            raise
-                        last_error = exc
-                    else:
-                        return {
-                            "report": report,
-                            "model_id": model_version or model_id,
-                            "source": "live_vlm",
-                        }
 
-        if attempt == GEMINI_MAX_RETRIES:
+            report_text = call_worker(
+                png_bytes=png_bytes,
+                prompt=SEMANTIC_PROMPT,
+                thinking=thinking,
+                api_key=api_key,
+            )
+
+            report = validate_semantic_report(
+                report_text
+            )
+
+            return {
+                "report": report,
+                "model_id": model_id or DEFAULT_VLM_MODEL,
+                "source": "live_vlm",
+            }
+
+        except _SemanticResponseError as exc:
+
+            if not exc.retryable:
+                raise
+
+            last_error = exc
+
+        except _WorkerHTTPError as exc:
+            if not exc.retryable:
+                raise
+            last_error = exc
+
+        except (RuntimeError, TimeoutError) as exc:
+
+            last_error = exc
+
+        if attempt == MAX_RETRIES:
             break
+
         delay = min(
-            GEMINI_RETRY_BASE_DELAY_SECONDS * 2,
-            GEMINI_RETRY_MAX_DELAY_SECONDS,
+            RETRY_SECONDS * (attempt + 1),
+            30,
         )
+
         logging.getLogger(__name__).warning(
-            "Gemini semantic request failed (attempt %d/%d): %s; retrying in %d seconds.",
+            "Semantic failed (%d/%d): %s",
             attempt + 1,
-            GEMINI_MAX_RETRIES + 1,
+            MAX_RETRIES + 1,
             last_error,
-            delay,
         )
+
         time.sleep(delay)
 
     raise RuntimeError(
-        f"Gemini semantic request failed after {GEMINI_MAX_RETRIES + 1} attempts "
-        f"({GEMINI_MAX_RETRIES} retries): {last_error}"
+        f"Semantic failed after "
+        f"{MAX_RETRIES + 1} attempts: {last_error}"
     ) from last_error

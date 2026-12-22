@@ -7,7 +7,7 @@ import math
 import threading
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import torch
@@ -37,7 +37,7 @@ from src.tef_common import (
 from web_demo.engine.capabilities import inspect_capabilities
 from web_demo.engine.forensic_live import ForensicExtractor, ForensicUnavailableError
 from web_demo.engine.provenance_live import extract_live_provenance
-from web_demo.engine.semantic_live import generate_semantic_report
+from web_demo.engine.semantic_live import DEFAULT_VLM_MODEL, generate_semantic_report
 
 
 def _from_pretrained_local_first(loader_fn, *args, **kwargs):
@@ -640,15 +640,25 @@ class DemoInferencePipeline:
         models_to_run: list[str] | None = None,
         semantic_mode: str = "auto",
         manual_report: str = "",
-        gemini_api_key: str | None = None,
-        vlm_model: str = "gemma-4-26b-a4b-it",
+        api_key: str | None = None,
+        vlm_model: str = DEFAULT_VLM_MODEL,
+        thinking: bool = False,
         threshold_mode: str = "raw",
+        threshold_override: float | None = None,
         use_cache_if_matched: bool = False,
         allow_zero_f_fallback: bool = False,
         enable_delta_s: bool = True,
         enable_delta_p: bool = True,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """Run selected models + live S/F/P evidence extraction for one uploaded image."""
+        if threshold_override is not None and not 0 <= threshold_override <= 1:
+            raise ValueError("threshold_override must be between 0 and 1.")
+
+        def report_progress(stage: str) -> None:
+            if progress_callback is not None:
+                progress_callback(stage)
+
+        report_progress("Đang chờ lượt phân tích...")
         with self.lock:
             selected = models_to_run or ["rc", "rcca", "sfp", "scca", "s", "p", "f"]
             sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
@@ -657,11 +667,13 @@ class DemoInferencePipeline:
             warnings: list[str] = []
 
             # 1. Provenance Branch (P)
+            report_progress("Đang chuẩn bị nhánh Provenance...")
             pb = self._ensure_p() if (self.weight_dir / "p.pt").is_file() else None
             p_tok = pb["tokenizer"] if pb else None
             p_budget = pb["token_budget"] if pb else 512
 
             if cached and cached.get("p_record"):
+                report_progress("Đang nạp Provenance từ benchmark cache...")
                 rec = cached["p_record"]
                 natural = rec["natural"]
                 effective = rec["effective"] if threshold_mode == "controlled" else natural_to_effective(natural)
@@ -675,6 +687,7 @@ class DemoInferencePipeline:
                 }
                 prov_info["available"] = bool(prov_info["text"])
             else:
+                report_progress("Đang trích xuất EXIF/XMP/DNG/C2PA...")
                 prov_info = extract_live_provenance(image_path, raw_bytes, p_tokenizer=p_tok, token_budget=p_budget)
 
             # 2. Semantic Branch (S)
@@ -682,17 +695,25 @@ class DemoInferencePipeline:
             semantic_meta: dict[str, Any] = {"source": "skipped", "model_id": None}
 
             if cached and cached.get("s_report") and semantic_mode in ("auto", "cache"):
+                report_progress("Đang nạp Semantic report từ benchmark cache...")
                 semantic_report = cached["s_report"]
                 semantic_meta = {"source": f"benchmark:{cached['split']}", "model_id": "cached_gemma"}
             elif semantic_mode == "manual":
+                report_progress("Đang nạp Semantic report thủ công...")
                 if manual_report.strip():
                     semantic_report = manual_report.strip()
                     semantic_meta = {"source": "manual", "model_id": "user_input"}
                 else:
                     warnings.append("Manual semantic mode selected, but report text is empty (S treated as unavailable).")
-            elif semantic_mode in ("auto", "gemini"):
+            elif semantic_mode in ("auto", "api", "gemini"):
                 try:
-                    sem_res = generate_semantic_report(image_path, api_key=gemini_api_key, model_id=vlm_model)
+                    report_progress(f"Đang tạo Semantic ({vlm_model})...")
+                    sem_res = generate_semantic_report(
+                        image_path,
+                        api_key=api_key,
+                        model_id=vlm_model,
+                        thinking=thinking,
+                    )
                     semantic_report = sem_res["report"]
                     semantic_meta = {"source": sem_res["source"], "model_id": sem_res["model_id"]}
                 except Exception as exc:
@@ -700,19 +721,23 @@ class DemoInferencePipeline:
                         semantic_report = manual_report.strip()
                         semantic_meta = {"source": "manual_fallback", "model_id": "user_input"}
                         warnings.append(
-                            f"Semantic API failed; manual report used instead: {exc}"
+                            f"Semantic failed; manual report used instead: {exc}"
                         )
                     else:
                         warnings.append(f"Semantic (S) skipped: {exc}")
+            else:
+                report_progress("Đang bỏ qua nhánh Semantic...")
 
             # 3. Forensic Branch (F — SPAI)
             f_info: dict[str, Any] = {"available": False, "reason": None}
             needs_f = any(m in selected for m in ("f", "sfp", "rc", "rcca", "scca"))
             if needs_f:
                 if cached and cached.get("f"):
+                    report_progress("Đang nạp Forensic từ benchmark cache...")
                     f_info = cached["f"]
                 else:
                     try:
+                        report_progress("Đang trích xuất Forensic (SPAI)...")
                         self._free_heavy_gpu(keep="f")
                         f_info = self._forensic.extract(image_path)
                         f_info["cache_source"] = "live_spai"
@@ -724,6 +749,7 @@ class DemoInferencePipeline:
                         warnings.append(f_info["reason"])
 
             # 4. Encode S & P via DeBERTa branches (only when needed by S, P, SFP, or RC)
+            report_progress("Đang mã hóa Semantic/Provenance...")
             self._free_heavy_gpu(keep="rc")
             needs_s_deberta = any(m in selected for m in ("s", "sfp", "rc"))
             needs_p_deberta = any(m in selected for m in ("p", "sfp", "rc"))
@@ -750,29 +776,38 @@ class DemoInferencePipeline:
                 p_enc = {"available": False, "score": None, "text": ""}
 
             # 5. Evaluate requested models
+            report_progress("Đang chạy các mô hình đã chọn...")
             predictions: dict[str, dict[str, Any]] = {}
 
             def make_entry(model_id: str, score: float, threshold: float, extra: dict | None = None) -> dict[str, Any]:
-                verdict = "AI-GENERATED" if score >= threshold else "REAL"
+                selected_threshold = (
+                    threshold if threshold_override is None else threshold_override
+                )
+                verdict = "AI-GENERATED" if score >= selected_threshold else "REAL"
                 payload = {
                     "model_id": model_id,
                     "status": "ok",
                     "score": float(score),
-                    "threshold": float(threshold),
+                    "threshold": float(selected_threshold),
                     "verdict": verdict,
-                    "confidence": float(abs(score - threshold) / max(threshold, 1.0 - threshold)),
+                    "confidence": float(
+                        abs(score - selected_threshold)
+                        / max(selected_threshold, 1.0 - selected_threshold)
+                    ),
                 }
                 if extra:
                     payload.update(extra)
                 return payload
 
             if "f" in selected:
+                report_progress("Đang tính kết quả mô hình Forensic (F)...")
                 if f_info.get("available"):
                     predictions["f"] = make_entry("f", f_info["prob"], 0.5, {"logit": f_info["logit"]})
                 else:
                     predictions["f"] = {"model_id": "f", "status": "unavailable", "reason": f_info.get("reason")}
 
             if "s" in selected:
+                report_progress("Đang tính kết quả mô hình Semantic (S)...")
                 if s_enc.get("available"):
                     predictions["s"] = make_entry("s", s_enc["score"], 0.5)
                 else:
@@ -783,6 +818,7 @@ class DemoInferencePipeline:
                     }
 
             if "p" in selected:
+                report_progress("Đang tính kết quả mô hình Provenance (P)...")
                 if pb and p_error is None:
                     predictions["p"] = make_entry(
                         "p",
@@ -836,6 +872,7 @@ class DemoInferencePipeline:
 
                     if "sfp" in selected:
                         try:
+                            report_progress("Đang chạy mô hình kết hợp SFP...")
                             sfp_model = self._ensure_sfp(s_enc["pooled"].shape[1], p_enc["pooled"].shape[1])
                             with torch.inference_mode():
                                 sfp_prob = float(sfp_model(features, available).sigmoid()[0].item())
@@ -845,6 +882,7 @@ class DemoInferencePipeline:
 
                     if "rc" in selected:
                         try:
+                            report_progress("Đang chạy mô hình Residual Correction (RC)...")
                             rc_bundle = self._ensure_rc(s_enc["pooled"].shape[1], p_enc["pooled"].shape[1])
                             rc_model = rc_bundle["model"]
                             thresholds = rc_bundle["thresholds"]
@@ -890,6 +928,7 @@ class DemoInferencePipeline:
             f_text_str = f_info.get("forensic_text") if f_info.get("available") else None
             if "rcca" in selected:
                 try:
+                    report_progress("Đang chạy mô hình RCCA...")
                     res = self._run_rcca(semantic_report, f_text_str, prov_info["effective"])
                     if res["status"] == "ok":
                         th = 0.5 if threshold_mode == "0.5" else res["threshold_validation"]
@@ -909,6 +948,7 @@ class DemoInferencePipeline:
 
             if "scca" in selected:
                 try:
+                    report_progress("Đang chạy mô hình SCCA...")
                     res = self._run_scca(semantic_report, f_text_str, prov_info["effective"])
                     if res["status"] == "ok":
                         th = 0.5 if threshold_mode == "0.5" else res["threshold_validation"]
@@ -926,6 +966,7 @@ class DemoInferencePipeline:
                 except Exception as exc:
                     predictions["scca"] = {"model_id": "scca", "status": "error", "reason": str(exc)}
 
+            report_progress("Đang hoàn tất và chuẩn bị kết quả...")
             return {
                 "image": {
                     "filename": image_path.name,

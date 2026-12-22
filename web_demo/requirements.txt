@@ -1,0 +1,14 @@
+# Web Demo dependencies (install into your existing PyTorch/Transformers environment)
+# Optional packages below enable full live SPAI (F) and C2PA (P) extraction on new images:
+yacs>=0.1.8
+timm>=0.9.16
+einops>=0.6.1
+scipy>=1.10
+ftfy>=6.1
+regex>=2023.0
+seaborn 
+gdown>=5.0
+requests>=2.31
+httpx>=0.27
+openai>=1.0
+c2pa-python>=0.37.0; python_version < "3.13"

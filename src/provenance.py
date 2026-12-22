@@ -153,25 +153,6 @@ def selected_provenance(evidence: dict) -> list[tuple[str, object]]:
     return units
 
 
-def _effective_units(effective: dict) -> list[tuple[str, object]]:
-    if "evidence" in effective:
-        return selected_provenance(effective["evidence"])
-    if "c2pa" not in effective or "metadata" not in effective:
-        raise ValueError("Expected legacy provenance evidence or v2 c2pa and metadata fields.")
-
-    # The v2 builder has already applied the mask. Preserve explicit false values.
-    units = []
-    for key, label in (("c2pa", "C2PA"), ("metadata", "Metadata")):
-        fields = {
-            name: value
-            for name, value in sorted(effective[key].items())
-            if value is not None
-        }
-        if fields:
-            units.append((label, fields))
-    return units
-
-
 def effective_to_text(effective: dict, tokenizer, token_budget: int = 512) -> str | None:
     """Serialize effective provenance into a `[PROVENANCE]` block bounded by `token_budget`."""
     if not effective["available"]:
@@ -179,7 +160,7 @@ def effective_to_text(effective: dict, tokenizer, token_budget: int = 512) -> st
     selected: dict[str, object] = {}
     omitted = False
     marker = "\n[Additional fields omitted for token budget.]"
-    for name, value in _effective_units(effective):
+    for name, value in selected_provenance(effective["evidence"]):
         candidate = {**selected, name: value}
         text = "[PROVENANCE]\n" + provenance_json(candidate)
         if len(tokenizer.encode("\n\n" + text + marker, add_special_tokens=True)) <= token_budget:

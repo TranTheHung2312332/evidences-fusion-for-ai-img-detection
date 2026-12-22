@@ -20,14 +20,12 @@
     clearBtn: document.getElementById("clearBtn"),
     modelGrid: document.getElementById("modelGrid"),
     semanticModeGroup: document.getElementById("semanticModeGroup"),
-    geminiFields: document.getElementById("geminiFields"),
+    workerFields: document.getElementById("workerFields"),
     manualFields: document.getElementById("manualFields"),
-    envKeyBadge: document.getElementById("envKeyBadge"),
-    geminiKey: document.getElementById("geminiKey"),
-    vlmModel: document.getElementById("vlmModel"),
+    thinking: document.getElementById("thinking"),
     manualReport: document.getElementById("manualReport"),
     fillSampleReport: document.getElementById("fillSampleReport"),
-    thresholdMode: document.getElementById("thresholdMode"),
+    thresholdOverride: document.getElementById("thresholdOverride"),
     useCacheMatch: document.getElementById("useCacheMatch"),
     allowZeroFFallback: document.getElementById("allowZeroFFallback"),
     enableDeltaS: document.getElementById("enableDeltaS"),
@@ -37,6 +35,9 @@
     semanticApiNoticeText: document.getElementById("semanticApiNoticeText"),
     analyzeBtn: document.getElementById("analyzeBtn"),
     analyzeSpinner: document.getElementById("analyzeSpinner"),
+    analysisProgress: document.getElementById("analysisProgress"),
+    analysisProgressTitle: document.getElementById("analysisProgressTitle"),
+    analysisProgressSteps: document.getElementById("analysisProgressSteps"),
     errorBox: document.getElementById("errorBox"),
     emptyResults: document.getElementById("emptyResults"),
     resultsContent: document.getElementById("resultsContent"),
@@ -49,13 +50,10 @@
     gaugeFill: document.getElementById("gaugeFill"),
     gaugeThreshold: document.getElementById("gaugeThreshold"),
     thresholdText: document.getElementById("thresholdText"),
-    elapsedBadge: document.getElementById("elapsedBadge"),
-    compareTableBody: document.querySelector("#compareTable tbody"),
     rcCard: document.getElementById("rcCard"),
     rcDeltaPill: document.getElementById("rcDeltaPill"),
     rcSummaryRow: document.getElementById("rcSummaryRow"),
     rcGatesGrid: document.getElementById("rcGatesGrid"),
-    evidenceTabs: document.getElementById("evidenceTabs"),
     tabProvenance: document.getElementById("tabProvenance"),
     tabForensic: document.getElementById("tabForensic"),
     tabSemantic: document.getElementById("tabSemantic"),
@@ -75,6 +73,77 @@
     return `${(Number(v) * 100).toFixed(2)}%`;
   }
 
+  function setText(element, value) {
+    if (element) element.textContent = value;
+  }
+
+  function createProgressId() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID().replace(/-/g, "");
+    }
+    return Array.from({ length: 32 }, () =>
+      Math.floor(Math.random() * 16).toString(16),
+    ).join("");
+  }
+
+  function renderAnalysisProgress(progress) {
+    if (!els.analysisProgress || !els.analysisProgressSteps) return;
+    els.analysisProgress.classList.remove("hidden");
+    const steps = Array.isArray(progress.steps) ? progress.steps : [];
+    const activeStep = [...steps]
+      .reverse()
+      .find((step) => step.status === "active");
+    const title =
+      progress.status === "complete"
+        ? "Hoàn tất phân tích"
+        : progress.status === "failed"
+          ? "Phân tích thất bại"
+          : activeStep?.label || "Đang xử lý...";
+    setText(els.analysisProgressTitle, title);
+    els.analysisProgressSteps.replaceChildren();
+
+    for (const step of steps) {
+      const item = document.createElement("li");
+      item.className = `analysis-progress-step is-${step.status}`;
+      const marker = document.createElement("span");
+      marker.className = "progress-marker";
+      marker.textContent =
+        step.status === "done" ? "✓" : step.status === "failed" ? "!" : "…";
+      const label = document.createElement("span");
+      label.textContent = step.label;
+      item.append(marker, label);
+      els.analysisProgressSteps.append(item);
+    }
+  }
+
+  function delay(milliseconds) {
+    return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+  }
+
+  async function pollAnalysisProgress(progressId, isRequestSettled) {
+    while (true) {
+      const response = await fetch(`/api/progress/${progressId}`, {
+        cache: "no-store",
+      });
+      if (response.status === 404) {
+        if (isRequestSettled()) return;
+        await delay(350);
+        continue;
+      }
+      if (!response.ok) {
+        throw new Error(`Progress request failed (HTTP ${response.status}).`);
+      }
+      const progress = await response.json();
+      renderAnalysisProgress(progress);
+      if (progress.status !== "running") return;
+      if (isRequestSettled()) {
+        await delay(50);
+        continue;
+      }
+      await delay(350);
+    }
+  }
+
   function hideSemanticApiNotice() {
     if (!els.semanticApiNotice) return;
     els.semanticApiNotice.classList.add("hidden");
@@ -84,25 +153,12 @@
     if (!els.semanticApiNotice) return;
     const message = warning
       .replace(/^Semantic \(S\) skipped:\s*/, "")
-      .replace(/^Semantic API failed; manual report used instead:\s*/, "");
-    const missingKey = /No Gemini\/Google AI Studio API key provided/i.test(
-      message,
-    );
+      .replace(/^Semantic failed; manual report used instead:\s*/, "");
     if (els.semanticApiNoticeTitle) {
-      els.semanticApiNoticeTitle.textContent = missingKey
-        ? "Chưa có API key cho Semantic"
-        : "Semantic API không khả dụng";
+      els.semanticApiNoticeTitle.textContent = "Semantic không khả dụng";
     }
     if (els.semanticApiNoticeText) {
-      els.semanticApiNoticeText.textContent = missingKey ? message : message;
-    }
-    els.semanticApiNotice.classList.remove("hidden");
-  }
-
-  function showCachedSemanticNotice() {
-    if (!els.semanticApiNotice) return;
-    if (els.semanticApiNoticeTitle) {
-      els.semanticApiNoticeTitle.textContent = "Chưa có API key cho Semantic";
+      els.semanticApiNoticeText.textContent = message;
     }
     els.semanticApiNotice.classList.remove("hidden");
   }
@@ -121,12 +177,8 @@
       `<span class="pill pill-info">${caps.device === "cuda" ? "GPU: " + escapeHtml(caps.gpu_name) : "CPU Mode"}</span>`,
       `<span class="pill ${fReady ? "pill-ok" : "pill-warn"}">Forensic F (SPAI): ${fReady ? "Ready" : "Not Setup"}</span>`,
       `<span class="pill pill-ok">Provenance P: ${caps.branches.p_provenance.exiftool_available ? "ExifTool" : "Pillow + C2PA Scan"}</span>`,
-      `<span class="pill ${caps.branches.s_vlm.env_api_key_present ? "pill-ok" : "pill-info"}">VLM Key: ${caps.branches.s_vlm.env_api_key_present ? "Env Set" : "UI Input / Optional"}</span>`,
     ];
     if (els.statusPills) els.statusPills.innerHTML = pills.join("");
-    els.envKeyBadge.textContent = caps.branches.s_vlm.env_api_key_present
-      ? "(Đã có từ env)"
-      : "";
     if (!fReady) {
       const reasons = [];
       if (!caps.branches.f_spai.weights_present)
@@ -138,7 +190,10 @@
         .map(([k]) => k);
       if (missPkgs.length)
         reasons.push("thiếu package: " + missPkgs.join(", "));
-      els.spaiNoticeText.textContent = `Hiện tại (${reasons.join("; ")}). Mô hình RC cần SPAI (F); bạn có thể bật fallback F = 0 hoặc dùng ảnh khớp cache benchmark, hoặc cài SPAI bằng lệnh:`;
+      setText(
+        els.spaiNoticeText,
+        `Hiện tại (${reasons.join("; ")}). Mô hình RC cần SPAI (F); bạn có thể bật fallback F = 0 hoặc dùng ảnh khớp cache benchmark, hoặc cài SPAI bằng lệnh:`,
+      );
       els.spaiNotice.classList.remove("hidden");
     } else {
       els.spaiNotice.classList.add("hidden");
@@ -188,7 +243,7 @@
     if (isDng) {
       els.previewImg.removeAttribute("src");
       els.previewImg.alt = "DNG RAW file selected";
-      els.previewMeta.textContent = `${file.name} · ${sizeKB} KB (RAW DNG)`;
+      setText(els.previewMeta, `${file.name} · ${sizeKB} KB (RAW DNG)`);
       return;
     }
 
@@ -196,7 +251,10 @@
     reader.onload = (e) => {
       els.previewImg.src = e.target.result;
       els.previewImg.onload = () => {
-        els.previewMeta.textContent = `${file.name} · ${els.previewImg.naturalWidth}×${els.previewImg.naturalHeight} px · ${sizeKB} KB`;
+        setText(
+          els.previewMeta,
+          `${file.name} · ${els.previewImg.naturalWidth}×${els.previewImg.naturalHeight} px · ${sizeKB} KB`,
+        );
       };
     };
     reader.readAsDataURL(file);
@@ -211,6 +269,8 @@
     els.previewImg.removeAttribute("src");
     els.analyzeBtn.disabled = true;
     els.errorBox.classList.add("hidden");
+    if (els.analysisProgress) els.analysisProgress.classList.add("hidden");
+    if (els.analysisProgressSteps) els.analysisProgressSteps.replaceChildren();
   }
 
   async function runPrediction() {
@@ -227,15 +287,20 @@
     els.errorBox.classList.add("hidden");
     els.analyzeBtn.disabled = true;
     els.analyzeSpinner.classList.remove("hidden");
+    renderAnalysisProgress({
+      status: "running",
+      steps: [
+        { label: "Đang gửi ảnh và bắt đầu phân tích...", status: "active" },
+      ],
+    });
 
     const form = new FormData();
     form.append("image", state.file, state.file.name);
     form.append("models", selectedModels.join(","));
     form.append("semantic_mode", state.semanticMode);
     form.append("manual_report", els.manualReport.value);
-    form.append("gemini_api_key", els.geminiKey.value);
-    form.append("vlm_model", els.vlmModel.value);
-    form.append("threshold_mode", els.thresholdMode.value);
+    form.append("thinking", String(els.thinking.checked));
+    form.append("threshold_override", els.thresholdOverride.value.trim());
     form.append(
       "use_cache_if_matched",
       String(els.useCacheMatch ? els.useCacheMatch.checked : true),
@@ -248,11 +313,39 @@
     form.append("enable_delta_p", String(els.enableDeltaP.checked));
 
     const t0 = performance.now();
+    const progressId = createProgressId();
+    let requestSettled = false;
+    let progressPollingError = null;
+    const progressTask = pollAnalysisProgress(
+      progressId,
+      () => requestSettled,
+    ).catch((err) => {
+      progressPollingError = err;
+    });
+    if (state.semanticMode === "auto" || state.semanticMode === "manual") {
+      if (els.tabSemantic) {
+        els.tabSemantic.innerHTML =
+          state.semanticMode === "auto"
+            ? '<p class="muted-text">Đang gọi LLM để tạo kết quả Semantic...</p>'
+            : '<p class="muted-text">Đang xử lý báo cáo Semantic thủ công...</p>';
+      }
+    }
     try {
-      const resp = await fetch("/api/predict", { method: "POST", body: form });
+      const resp = await fetch("/api/predict", {
+        method: "POST",
+        headers: { "X-Progress-ID": progressId },
+        body: form,
+      });
       const data = await resp.json();
+      requestSettled = true;
+      await progressTask;
       if (!resp.ok) {
         throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      if (progressPollingError) {
+        showError(
+          `Không thể tải tiến độ phân tích: ${progressPollingError.message}`,
+        );
       }
       const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
       renderResults(data, elapsedSec);
@@ -260,29 +353,32 @@
         (warning) =>
           typeof warning === "string" &&
           (warning.startsWith("Semantic (S) skipped:") ||
-            warning.startsWith(
-              "Semantic API failed; manual report used instead:",
-            )),
+            warning.startsWith("Semantic failed; manual report used instead:")),
       );
       if (semanticApiWarning) showSemanticApiNotice(semanticApiWarning);
-      else if (
-        state.semanticMode === "auto" &&
-        !els.geminiKey.value.trim() &&
-        state.capabilities &&
-        !state.capabilities.branches.s_vlm.env_api_key_present &&
-        data.evidence?.semantic?.source?.startsWith("benchmark:")
-      ) {
-        showCachedSemanticNotice();
-      }
     } catch (err) {
+      requestSettled = true;
+      await progressTask;
+      renderAnalysisProgress({
+        status: "failed",
+        steps: [
+          {
+            label: err.message || String(err),
+            status: "failed",
+          },
+        ],
+      });
       showError(err.message || String(err));
     } finally {
+      requestSettled = true;
+      await progressTask;
       els.analyzeBtn.disabled = !state.file;
       els.analyzeSpinner.classList.add("hidden");
     }
   }
 
   function showError(msg) {
+    if (!els.errorBox) return;
     els.errorBox.textContent = msg;
     els.errorBox.classList.remove("hidden");
   }
@@ -298,7 +394,6 @@
   function renderResults(data, elapsedSec) {
     els.emptyResults.classList.add("hidden");
     els.resultsContent.classList.remove("hidden");
-    els.elapsedBadge.textContent = `Thời gian suy luận: ${elapsedSec}s`;
 
     // Warnings
     if (data.warnings && data.warnings.length) {
@@ -320,31 +415,27 @@
     if (primary) {
       const isAi = primary.verdict === "AI-GENERATED";
       els.verdictCard.classList.add(isAi ? "is-ai" : "is-real");
-      els.primaryModelLabel.textContent =
-        modelMeta.get(primary.model_id)?.name || primary.model_id.toUpperCase();
-      els.verdictBadge.textContent = isAi ? "AI-GENERATED" : "REAL / AUTHENTIC";
-      let metaParts = [`SHA-256: ${data.image.sha256.slice(0, 12)}...`];
-      if (data.image.benchmark_match) {
-        const bm = data.image.benchmark_match;
-        metaParts.push(
-          `Benchmark Match (${bm.split}): ${bm.source} / ${bm.generator || "Real"}`,
-        );
-      }
-      els.verdictMeta.textContent = metaParts.join(" · ");
+      setText(
+        els.primaryModelLabel,
+        modelMeta.get(primary.model_id)?.name || primary.model_id.toUpperCase(),
+      );
+      setText(els.verdictBadge, isAi ? "AI-GENERATED" : "REAL / AUTHENTIC");
 
       const scorePct = primary.score * 100;
       const thPct = primary.threshold * 100;
-      els.gaugeValue.textContent = `${scorePct.toFixed(1)}%`;
+      setText(els.gaugeValue, `${scorePct.toFixed(1)}%`);
       els.gaugeFill.style.width = `${Math.max(2, Math.min(100, scorePct))}%`;
       els.gaugeFill.style.background = isAi ? "var(--ai)" : "var(--real)";
       els.gaugeThreshold.style.left = `${thPct}%`;
-      els.thresholdText.textContent = `Ngưỡng: ${thPct.toFixed(1)}%`;
+      setText(els.thresholdText, `Ngưỡng: ${thPct.toFixed(1)}%`);
     } else {
-      els.primaryModelLabel.textContent = "NO MODEL SUCCEEDED";
-      els.verdictBadge.textContent = "UNAVAILABLE";
-      els.verdictMeta.textContent =
-        "Kiểm tra lại thông báo lỗi hoặc thiếu điều kiện ở trên.";
-      els.gaugeValue.textContent = "—";
+      setText(els.primaryModelLabel, "NO MODEL SUCCEEDED");
+      setText(els.verdictBadge, "UNAVAILABLE");
+      setText(
+        els.verdictMeta,
+        "Kiểm tra lại thông báo lỗi hoặc thiếu điều kiện ở trên.",
+      );
+      setText(els.gaugeValue, "—");
       els.gaugeFill.style.width = "0%";
     }
 
@@ -389,15 +480,16 @@
         `;
       })
       .join("");
-    els.compareTableBody.innerHTML = rowsHtml;
-
     // RC interpretability
     const rc = data.predictions.rc;
     if (els.rcCard && els.rcDeltaPill && els.rcSummaryRow && els.rcGatesGrid) {
       if (rc && rc.status === "ok") {
         els.rcCard.classList.remove("hidden");
         const delta = rc.correction_delta * 100;
-        els.rcDeltaPill.textContent = `Δ RC - SFP: ${delta >= 0 ? "+" : ""}${delta.toFixed(2)} pts`;
+        setText(
+          els.rcDeltaPill,
+          `Δ RC - SFP: ${delta >= 0 ? "+" : ""}${delta.toFixed(2)} pts`,
+        );
         const deltaSStatus = rc.delta_s_enabled === false ? "Tắt" : "Bật";
         const deltaPStatus = rc.delta_p_enabled === false ? "Tắt" : "Bật";
         els.rcSummaryRow.innerHTML = `
@@ -445,12 +537,7 @@
     }
 
     // Evidence tabs
-    if (
-      els.tabProvenance &&
-      els.tabForensic &&
-      els.tabSemantic &&
-      data.evidence
-    ) {
+    if (data.evidence) {
       renderEvidence(data.evidence);
     }
 
@@ -478,58 +565,45 @@
   }
 
   function renderEvidence(ev) {
-    // Provenance
-    const p = ev.provenance;
-    const exif = p.exif || {};
-    const xmp = p.xmp || {};
-    const c2pa = p.c2pa || {};
-    els.tabProvenance.innerHTML = `
-      <div class="kv-grid">
-        <div class="kv-item"><div class="k">Backend</div><div class="v">${escapeHtml(p.extraction_backend)}</div></div>
-        <div class="kv-item"><div class="k">P Branch Score</div><div class="v">${p.p_score != null ? pct(p.p_score) : "—"}</div></div>
-        <div class="kv-item"><div class="k">Camera Make / Model</div><div class="v">${escapeHtml([exif.make_raw, exif.model_raw].filter(Boolean).join(" ") || "None")}</div></div>
-        <div class="kv-item"><div class="k">Software / Creator</div><div class="v">${escapeHtml(exif.software_raw || xmp.creator_tool_raw || "None")}</div></div>
-        <div class="kv-item"><div class="k">C2PA Status</div><div class="v">${escapeHtml(c2pa.parser_status || String(!!c2pa.present))}</div></div>
-        <div class="kv-item"><div class="k">ISO / F / Exposure</div><div class="v">${escapeHtml([exif.iso, exif.f_number, exif.exposure_time_s].filter((x) => x != null).join(" · ") || "None")}</div></div>
-      </div>
-      <pre class="code-block">${escapeHtml(p.text || "")}</pre>
-    `;
+    const p = ev.provenance || {};
+    if (els.tabProvenance) {
+      if (p.available) {
+        els.tabProvenance.innerHTML = `
+          <div class="kv-grid">
+            <div class="kv-item"><div class="k">P Branch Score</div><div class="v">${p.p_score != null ? pct(p.p_score) : "—"}</div></div>
+          </div>
+          <pre class="code-block">${escapeHtml(p.text || "Không có chi tiết provenance.")}</pre>
+        `;
+      } else {
+        els.tabProvenance.innerHTML = `<p class="muted-text">${escapeHtml(p.text || "Provenance chưa khả dụng.")}</p>`;
+      }
+    }
 
-    // Forensic
-    const f = ev.forensic;
-    if (f.available) {
-      const srsCards = Object.entries(f.srs || {})
-        .map(
-          ([k, v]) =>
-            `<div class="kv-item"><div class="k">${escapeHtml(k)}</div><div class="v">${Number(v).toFixed(4)}</div></div>`,
-        )
-        .join("");
-      els.tabForensic.innerHTML = `
-        <div class="kv-grid">
-          <div class="kv-item"><div class="k">Source</div><div class="v">${escapeHtml(f.source)}</div></div>
-          <div class="kv-item"><div class="k">SPAI Probability</div><div class="v">${pct(f.prob)}</div></div>
-          <div class="kv-item"><div class="k">SPAI Logit</div><div class="v">${Number(f.logit).toFixed(4)}</div></div>
-          ${srsCards}
-        </div>
-        <pre class="code-block">${escapeHtml(f.text || "")}</pre>
-      `;
-    } else {
-      els.tabForensic.innerHTML = `<p class="muted-text">${escapeHtml(f.reason || "Forensic features unavailable.")}</p>`;
+    const f = ev.forensic || {};
+    if (els.tabForensic) {
+      if (f.available) {
+        els.tabForensic.innerHTML = `
+          <div class="kv-grid">
+            <div class="kv-item"><div class="k">SPAI Probability</div><div class="v">${f.prob != null ? pct(f.prob) : "—"}</div></div>
+          </div>
+        `;
+      } else {
+        els.tabForensic.innerHTML = `<p class="muted-text">${escapeHtml(f.reason || "Forensic chưa khả dụng.")}</p>`;
+      }
     }
 
     // Semantic
-    const s = ev.semantic;
+    const s = ev.semantic || {};
+    if (!els.tabSemantic) return;
     if (s.available) {
       els.tabSemantic.innerHTML = `
         <div class="kv-grid">
-          <div class="kv-item"><div class="k">Source</div><div class="v">${escapeHtml(s.source)}</div></div>
           <div class="kv-item"><div class="k">VLM Model</div><div class="v">${escapeHtml(s.model_id || "—")}</div></div>
-          <div class="kv-item"><div class="k">S Branch Score</div><div class="v">${s.s_score != null ? pct(s.s_score) : "—"}</div></div>
         </div>
         <pre class="code-block">${escapeHtml(s.report)}</pre>
       `;
     } else {
-      els.tabSemantic.innerHTML = `<p class="muted-text">Chưa có báo cáo ngữ nghĩa (chọn Auto VLM API với Google AI Studio key hoặc nhập báo cáo thủ công ở cột trái).</p>`;
+      els.tabSemantic.innerHTML = `<p class="muted-text">Chưa có báo cáo ngữ nghĩa (chọn Auto VLM API; nhập API key nếu endpoint yêu cầu, hoặc nhập báo cáo thủ công).</p>`;
     }
   }
 
@@ -570,7 +644,30 @@
     setFile(new File([imageFile], name, { type: mimeType }));
   });
   els.clearBtn.addEventListener("click", clearFile);
-  els.geminiKey.addEventListener("input", hideSemanticApiNotice);
+  if (els.semanticModeGroup) {
+    els.semanticModeGroup.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        els.semanticModeGroup
+          .querySelectorAll(".seg-btn")
+          .forEach((item) => item.classList.remove("active"));
+        btn.classList.add("active");
+        state.semanticMode = btn.dataset.mode;
+        hideSemanticApiNotice();
+        if (els.workerFields) {
+          els.workerFields.classList.toggle(
+            "hidden",
+            state.semanticMode !== "auto",
+          );
+        }
+        if (els.manualFields) {
+          els.manualFields.classList.toggle(
+            "hidden",
+            state.semanticMode !== "manual",
+          );
+        }
+      });
+    });
+  }
 
   document.querySelectorAll(".chip-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -588,46 +685,10 @@
     });
   });
 
-  if (els.semanticModeGroup) {
-    els.semanticModeGroup.querySelectorAll(".seg-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        els.semanticModeGroup
-          .querySelectorAll(".seg-btn")
-          .forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.semanticMode = btn.dataset.mode;
-        hideSemanticApiNotice();
-        els.geminiFields.classList.toggle(
-          "hidden",
-          state.semanticMode !== "auto",
-        );
-        els.manualFields.classList.toggle(
-          "hidden",
-          state.semanticMode !== "manual",
-        );
-      });
-    });
-  }
-
   if (els.fillSampleReport) {
     els.fillSampleReport.addEventListener("click", () => {
       els.manualReport.value =
         "SCENE SUMMARY\nA single subject is photographed outdoors under natural daylight against a slightly blurred background.\n\nSUSPICIOUS OBSERVATIONS\n- No specific suspicious detail is supported at the visible level of detail.\n\nOBSERVATION LIMITATIONS\n- Background regions show shallow depth of field, limiting inspection of distant textures.";
-    });
-  }
-
-  if (els.evidenceTabs) {
-    els.evidenceTabs.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        els.evidenceTabs
-          .querySelectorAll(".tab-btn")
-          .forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        const tab = btn.dataset.tab;
-        els.tabProvenance.classList.toggle("hidden", tab !== "provenance");
-        els.tabForensic.classList.toggle("hidden", tab !== "forensic");
-        els.tabSemantic.classList.toggle("hidden", tab !== "semantic");
-      });
     });
   }
 

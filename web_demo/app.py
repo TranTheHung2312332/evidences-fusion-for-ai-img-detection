@@ -5,6 +5,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 import tempfile
 import traceback
 from email.parser import BytesParser
@@ -24,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from web_demo.engine.predictor import DemoInferencePipeline
+from web_demo.engine.semantic_live import DEFAULT_VLM_MODEL
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -34,6 +37,68 @@ MIME_TYPES = {
     ".png": "image/png",
     ".ico": "image/x-icon",
 }
+
+_PROGRESS_LOCK = threading.Lock()
+_PROGRESS_STATES: dict[str, dict] = {}
+_PROGRESS_TTL_SECONDS = 1800
+
+
+def _prune_progress_states(now: float) -> None:
+    expired = [
+        progress_id
+        for progress_id, state in _PROGRESS_STATES.items()
+        if now - state["updated_at"] > _PROGRESS_TTL_SECONDS
+    ]
+    for progress_id in expired:
+        del _PROGRESS_STATES[progress_id]
+
+
+def _start_progress(progress_id: str, stage: str) -> None:
+    now = time.monotonic()
+    with _PROGRESS_LOCK:
+        _prune_progress_states(now)
+        _PROGRESS_STATES[progress_id] = {
+            "status": "running",
+            "steps": [{"label": stage, "status": "active"}],
+            "updated_at": now,
+        }
+
+
+def _advance_progress(progress_id: str, stage: str) -> None:
+    now = time.monotonic()
+    with _PROGRESS_LOCK:
+        state = _PROGRESS_STATES.get(progress_id)
+        if state is None or state["status"] != "running":
+            return
+        if state["steps"]:
+            state["steps"][-1]["status"] = "done"
+        state["steps"].append({"label": stage, "status": "active"})
+        state["updated_at"] = now
+
+
+def _finish_progress(progress_id: str, status: str) -> None:
+    now = time.monotonic()
+    with _PROGRESS_LOCK:
+        state = _PROGRESS_STATES.get(progress_id)
+        if state is None:
+            return
+        if state["steps"] and state["steps"][-1]["status"] == "active":
+            state["steps"][-1]["status"] = "done" if status == "complete" else "failed"
+        state["status"] = status
+        state["updated_at"] = now
+
+
+def _get_progress(progress_id: str) -> dict | None:
+    now = time.monotonic()
+    with _PROGRESS_LOCK:
+        _prune_progress_states(now)
+        state = _PROGRESS_STATES.get(progress_id)
+        if state is None:
+            return None
+        return {
+            "status": state["status"],
+            "steps": [dict(step) for step in state["steps"]],
+        }
 
 
 def parse_multipart(content_type: str, body: bytes) -> tuple[dict[str, str], tuple[str, bytes] | None]:
@@ -65,6 +130,8 @@ def make_handler(pipeline: DemoInferencePipeline):
         server_version = "DetectAIImageDemo/1.0"
 
         def log_message(self, format: str, *args) -> None:
+            if self.path.startswith("/api/progress/"):
+                return
             sys.stdout.write(f"[web_demo] {self.address_string()} - {format % args}\n")
             sys.stdout.flush()
 
@@ -101,6 +168,16 @@ def make_handler(pipeline: DemoInferencePipeline):
                     self._send_json(HTTPStatus.OK, pipeline.capabilities())
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            elif path.startswith("/api/progress/"):
+                progress_id = path[len("/api/progress/"):]
+                if not re.fullmatch(r"[0-9a-f]{32}", progress_id):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid progress ID."})
+                    return
+                progress = _get_progress(progress_id)
+                if progress is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Progress not found."})
+                else:
+                    self._send_json(HTTPStatus.OK, progress)
             else:
                 self._serve_static(path)
 
@@ -114,6 +191,10 @@ def make_handler(pipeline: DemoInferencePipeline):
             if path != "/api/predict":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown API endpoint."})
                 return
+
+            progress_id = self.headers.get("X-Progress-ID", "").strip()
+            if not re.fullmatch(r"[0-9a-f]{32}", progress_id):
+                progress_id = ""
 
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -142,14 +223,33 @@ def make_handler(pipeline: DemoInferencePipeline):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing image file (`image` field)."})
                 return
 
+            if progress_id:
+                _start_progress(progress_id, "Đã nhận ảnh, đang chuẩn bị phân tích...")
+
             filename, raw_bytes = uploaded
             models_raw = fields.get("models", "rc,rcca,sfp,scca,s,p,f")
             models_to_run = [m.strip() for m in models_raw.split(",") if m.strip()]
             semantic_mode = fields.get("semantic_mode", "auto")
             manual_report = fields.get("manual_report", "")
-            gemini_api_key = fields.get("gemini_api_key", "")
-            vlm_model = fields.get("vlm_model", "gemma-4-26b-a4b-it")
+            api_key = fields.get("api_key", "")
+            vlm_model = fields.get("vlm_model", DEFAULT_VLM_MODEL)
+            thinking = fields.get("thinking", "false").strip().lower() == "true"
             threshold_mode = fields.get("threshold_mode", "raw")
+            threshold_raw = fields.get("threshold_override", "").strip()
+            try:
+                threshold_override = float(threshold_raw) if threshold_raw else None
+            except ValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Ngưỡng phân loại phải là một số từ 0 đến 1."},
+                )
+                return
+            if threshold_override is not None and not 0 <= threshold_override <= 1:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Ngưỡng phân loại phải nằm trong khoảng 0 đến 1."},
+                )
+                return
             use_cache_if_matched = fields.get("use_cache_if_matched", "false").lower() == "true"
             allow_zero_f_fallback = fields.get("allow_zero_f_fallback", "false").lower() == "true"
             enable_delta_s = fields.get("enable_delta_s", "true").lower() == "true"
@@ -165,16 +265,27 @@ def make_handler(pipeline: DemoInferencePipeline):
                         models_to_run=models_to_run,
                         semantic_mode=semantic_mode,
                         manual_report=manual_report,
-                        gemini_api_key=gemini_api_key,
+                        api_key=api_key,
                         vlm_model=vlm_model,
+                        thinking=thinking,
                         threshold_mode=threshold_mode,
+                        threshold_override=threshold_override,
                         use_cache_if_matched=use_cache_if_matched,
                         allow_zero_f_fallback=allow_zero_f_fallback,
                         enable_delta_s=enable_delta_s,
                         enable_delta_p=enable_delta_p,
+                        progress_callback=(
+                            lambda stage: _advance_progress(progress_id, stage)
+                            if progress_id
+                            else None
+                        ),
                     )
+                if progress_id:
+                    _finish_progress(progress_id, "complete")
                 self._send_json(HTTPStatus.OK, result)
             except Exception as exc:
+                if progress_id:
+                    _finish_progress(progress_id, "failed")
                 traceback.print_exc()
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
@@ -200,7 +311,7 @@ def main() -> None:
     print(f"Device      : {caps['device']}" + (f" ({caps['gpu_name']})" if caps["gpu_name"] else ""))
     print(f"Weights dir : {caps['weight_dir']}")
     print(f"SPAI (F)    : {'READY' if caps['branches']['f_spai']['ready'] else 'NOT CONFIGURED (run python web_demo/setup_spai.py)'}")
-    print(f"VLM Env Key : {'SET' if caps['branches']['s_vlm']['env_api_key_present'] else 'Not set (can enter in UI or skip S)'}")
+    print(f"API_KEY     : {'SET' if caps['branches']['s_vlm']['env_api_key_present'] else 'Not set (can enter in UI or skip S)'}")
     print("=" * 64)
     try:
         server.serve_forever()

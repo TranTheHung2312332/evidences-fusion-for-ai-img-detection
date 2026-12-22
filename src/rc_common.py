@@ -14,7 +14,6 @@ from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassificati
 
 from src.common import atomic_torch_save, display_table, get_device, write_csv, write_json
 from src.metrics import metrics_for, select_validation_threshold
-from src.models.fusion import SFPFusion
 from src.provenance import (
     GENERATORS,
     IMAGE_COLUMNS,
@@ -39,6 +38,7 @@ WEIGHT_DECAY = 0.01
 N_PAIRS = 10017
 F_DIM = 1097
 PROVENANCE_MODES = ("controlled", "raw")
+BRANCHES = ("s", "f", "p")
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,20 @@ class Run:
     config: CorrectionConfig
     output: Path
     weights: Path
+
+
+class SFPFusion(nn.Module):
+    def __init__(self, dims: dict[str, int]):
+        super().__init__()
+        self.projections = nn.ModuleDict(
+            {branch: nn.Sequential(nn.LayerNorm(dims[branch]), nn.Linear(dims[branch], 128), nn.GELU()) for branch in BRANCHES}
+        )
+        self.head = nn.Sequential(nn.Linear(386, 128), nn.GELU(), nn.Linear(128, 1))
+
+    def hidden(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]) -> torch.Tensor:
+        projected = [self.projections[branch](features[branch]) * available[branch][:, None] for branch in BRANCHES]
+        masks = [available[branch][:, None] for branch in BRANCHES if branch != "f"]
+        return self.head[0](torch.cat(projected + masks, dim=1))
 
 
 class CorrectionChannel(nn.Module):
@@ -140,23 +154,47 @@ class ResidualCorrectionFusion(nn.Module):
         return self
 
     def classify(self, hidden: torch.Tensor) -> torch.Tensor:
-        return self.base.classify(hidden)
+        return self.base.head[2](self.base.head[1](hidden)).squeeze(-1)
 
-    def forward_details(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]):
+    def forward_details(
+        self,
+        features: dict[str, torch.Tensor],
+        available: dict[str, torch.Tensor],
+        *,
+        enable_delta_s: bool = True,
+        enable_delta_p: bool = True,
+    ):
         base_hidden = self.base.hidden(features, available)
         state = self.state_norm(base_hidden)
+        enabled = {"s": enable_delta_s, "p": enable_delta_p}
         parts, masses = [], []
         for branch in self.config.branches:
-            contribution, content_mass = self.channels[branch](
-                state, features[f"{branch}_tokens"], features[f"{branch}_token_mask"], available[branch]
-            )
+            if enabled.get(branch, True):
+                contribution, content_mass = self.channels[branch](
+                    state, features[f"{branch}_tokens"], features[f"{branch}_token_mask"], available[branch]
+                )
+            else:
+                contribution = torch.zeros_like(state)
+                content_mass = state.new_zeros((state.shape[0], self.config.heads))
             parts.append(contribution)
             masses.append(content_mass)
         hidden = base_hidden + torch.stack(parts, dim=1).sum(dim=1)
         return self.classify(hidden), self.classify(base_hidden), torch.stack(masses, dim=1)
 
-    def forward(self, features: dict[str, torch.Tensor], available: dict[str, torch.Tensor]) -> torch.Tensor:
-        return self.forward_details(features, available)[0]
+    def forward(
+        self,
+        features: dict[str, torch.Tensor],
+        available: dict[str, torch.Tensor],
+        *,
+        enable_delta_s: bool = True,
+        enable_delta_p: bool = True,
+    ) -> torch.Tensor:
+        return self.forward_details(
+            features,
+            available,
+            enable_delta_s=enable_delta_s,
+            enable_delta_p=enable_delta_p,
+        )[0]
 
 
 def run_rc_experiment(
@@ -206,19 +244,13 @@ def run_rc_experiment(
 
     completed: dict[tuple[str, int], pd.DataFrame] = {}
     pending: list[Run] = []
-    reuse_reports = mode == "summary" or (mode == "train" and resume)
     for run in runs:
-        if reuse_reports and (run.output / "metrics.csv").is_file():
+        if (run.output / "metrics.csv").is_file():
             completed[run.name, run.seed] = read_test_metrics(run)
         else:
             pending.append(run)
 
-    if mode == "eval":
-        missing = [run.weights for run in pending if not run.weights.is_file()]
-        if missing:
-            raise FileNotFoundError(f"Missing {len(missing)} RC checkpoint(s); first missing: {missing[0]}")
-
-    if mode in {"train", "eval"} and pending:
+    if mode in ("train", "eval") and pending:
         s_checkpoint = torch.load(weight_dir / "s.pt", map_location="cpu", weights_only=True)
         s_run = s_checkpoint["run_config"]
         s_dim = s_checkpoint["model"]["pooler.dense.weight"].shape[0]
@@ -260,8 +292,7 @@ def run_rc_experiment(
 
         def semantic_cache(split: str) -> dict:
             path = data_dir / f"features/s/{split}/reports.jsonl"
-            with path.open(encoding="utf-8") as handle:
-                records = [json.loads(line) for line in handle if line.strip()]
+            records = [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
             records = [r for r in records if r.get("report", "").strip()]
             key_fn = (lambda r: (int(r["pair_id"]), r["image_column"])) if split == "train" else (lambda r: r["image_name"])
             records.sort(key=key_fn)
@@ -280,20 +311,17 @@ def run_rc_experiment(
                     values = np.load(cache_file, allow_pickle=False)
                 else:
                     values = encode_s([r["report"] for r in chunk])
-                    if mode == "train":
-                        cache_folder.mkdir(parents=True, exist_ok=True)
-                        tmp = cache_file.with_name(cache_file.name + ".tmp")
-                        np.save(tmp, values)
-                        tmp.with_suffix(".tmp.npy").replace(cache_file) if not tmp.exists() else tmp.replace(cache_file)
+                    cache_folder.mkdir(parents=True, exist_ok=True)
+                    tmp = cache_file.with_name(cache_file.name + ".tmp")
+                    np.save(tmp, values)
+                    tmp.with_suffix(".tmp.npy").replace(cache_file) if not tmp.exists() else tmp.replace(cache_file)
                 vectors[start : start + len(chunk)] = values
             return {key_fn(record): vector for record, vector in zip(records, vectors)}
 
-        semantic_splits = ("validation", *splits)
-        if mode == "train":
-            semantic_splits = ("train", *semantic_splits)
+        needed_splits = tuple(dict.fromkeys((("train",) if mode == "train" else ()) + ("validation",) + splits))
+        semantic = {split: semantic_cache(split) for split in needed_splits}
 
-        semantic = {split: semantic_cache(split) for split in dict.fromkeys(semantic_splits)}
-
+        train_f = None
         if mode == "train":
             train_f = np.empty((N_PAIRS, len(IMAGE_COLUMNS), F_DIM), dtype=np.float32)
             manifest = json.loads((f_features / "train/manifest.json").read_text(encoding="utf-8"))
@@ -406,9 +434,7 @@ def run_rc_experiment(
                 vectors = np.concatenate((saved["embeddings"], saved["logits"][:, None]), axis=1).astype(np.float32)
                 f_lookup = dict(zip(saved["image_names"].tolist(), vectors))
             path = data_dir / f"features/p/{split}.jsonl"
-            with path.open(encoding="utf-8") as handle:
-                records = (json.loads(line) for line in handle if line.strip())
-                provenance = {record["image_name"]: record for record in records}
+            provenance = {r["image_name"]: r for r in (json.loads(line) for line in path.open(encoding="utf-8") if line.strip())}
             rows = []
             for meta in metadata.to_dict("records"):
                 name = meta["image_name"]
@@ -439,7 +465,7 @@ def run_rc_experiment(
                 "renormalize_content_attention": False,
                 "multiply_output_gate": False,
                 "residual_type": "direct_context" if cfg.direct_context else "context_only_mlp",
-                "branches": list(SFPFusion.BRANCHES),
+                "branches": ["s", "f", "p"],
                 "epochs": EPOCHS,
                 "batch_size": BATCH_SIZE,
                 "lr": LR,
@@ -642,36 +668,18 @@ def run_rc_experiment(
             fusion = new_model(run)
             fusion.load_state_dict(ckpt["model"])
             fusion.eval()
-            val_preds = {
-                mode: predict(fusion, read_split("validation", mode))
-                for mode in PROVENANCE_MODES
-            }
-
-            thresholds = dict(ckpt.get("thresholds", {})) if mode == "eval" else {}
-            for prov_mode in PROVENANCE_MODES:
-                if prov_mode not in thresholds:
-                    thresholds[prov_mode] = select_validation_threshold(
-                        read_split("validation", prov_mode), val_preds[prov_mode][0]
-                    )
-            run_config = run_config_dict(run)
-            if mode == "train":
-                ckpt["thresholds"] = thresholds
-                ckpt["run_config"] = run_config
-                atomic_torch_save(ckpt, run.weights)
-            else:
-                run_config.update(ckpt.get("run_config", {}))
-                run_config["output"] = str(run.output)
-                run_config["evaluation_checkpoint"] = str(run.weights)
-                run_config["evaluation_thresholds"] = thresholds
-            write_json(run.output / "run_config.json", run_config)
-
+            val_preds = {m: predict(fusion, read_split("validation", m)) for m in PROVENANCE_MODES}
+            ckpt["thresholds"] = {m: select_validation_threshold(read_split("validation", m), val_preds[m][0]) for m in PROVENANCE_MODES}
+            ckpt["run_config"] = run_config_dict(run)
+            atomic_torch_save(ckpt, run.weights)
+            write_json(run.output / "run_config.json", run_config_dict(run))
             results = {}
             for split in splits:
                 for prov_mode in PROVENANCE_MODES:
                     rows = read_split(split, prov_mode)
                     pred = val_preds[prov_mode] if split == "validation" else predict(fusion, rows)
                     scores, base_scores, content_mass = pred
-                    threshold = thresholds[prov_mode]
+                    threshold = ckpt["thresholds"][prov_mode]
                     res = rc_report(rows, scores, prov_mode, threshold)
                     res["overall"]["accuracy_at_0_5"] = metrics_for(rows, scores)["accuracy"]
                     res["base_overall"] = metrics_for(rows, base_scores)
@@ -704,21 +712,23 @@ def run_rc_experiment(
 
         for run in pending:
             run.output.mkdir(parents=True, exist_ok=True)
+            run.weights.parent.mkdir(parents=True, exist_ok=True)
             print(f"{len(completed) + 1}/{len(runs)} · {run.config.label} · seed {run.seed}")
-            if mode == "train":
-                run.weights.parent.mkdir(parents=True, exist_ok=True)
-                ckpt = train_run(run)
-            else:
+            if mode == "eval":
+                if not run.weights.is_file():
+                    raise FileNotFoundError(f"Checkpoint not found for evaluation: {run.weights}")
                 ckpt = torch.load(run.weights, map_location="cpu", weights_only=True)
+            else:
+                ckpt = train_run(run)
             save_run_evaluation(run, ckpt)
             del ckpt
-            if "test" in splits:
-                completed[run.name, run.seed] = read_test_metrics(run)
+            completed[run.name, run.seed] = read_test_metrics(run)
 
-    if mode == "eval" and "test" not in splits:
-        return
     print(f"Completed {len(completed)}/{len(runs)} run(s).")
     if not completed:
+        if mode == "summary":
+            missing_paths = ", ".join(str(r.output / "metrics.csv") for r in pending[:3])
+            print(f"No evaluated metrics.csv found ({missing_paths}). Run with --mode eval (if weights exist) or --mode train first.")
         return
     all_results = pd.concat(completed.values(), ignore_index=True)
     metric_keys = ["mode", "threshold_rule", "metric"]

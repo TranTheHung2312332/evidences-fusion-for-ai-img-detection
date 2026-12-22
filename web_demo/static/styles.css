@@ -21,6 +21,14 @@
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
+.field-hint {
+  display: block;
+  margin-top: 5px;
+  color: #667085;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -204,7 +212,9 @@ button {
   background: var(--surface-2);
   text-align: center;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 .dropzone:hover,
@@ -270,7 +280,9 @@ button {
   border-radius: 6px;
   background: var(--surface);
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 .model-card:hover {
@@ -413,6 +425,7 @@ button {
 select,
 input[type="password"],
 input[type="text"],
+input[type="number"],
 textarea {
   width: 100%;
   min-height: 36px;
@@ -426,9 +439,22 @@ textarea {
   outline: none;
 }
 
+.field-value {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
 select:focus,
 input[type="password"]:focus,
 input[type="text"]:focus,
+input[type="number"]:focus,
 textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(49, 94, 232, 0.12);
@@ -497,7 +523,9 @@ textarea {
   font-size: 12px;
   font-weight: 620;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -560,6 +588,52 @@ textarea {
   to {
     transform: rotate(360deg);
   }
+}
+
+.analysis-progress {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+}
+
+.analysis-progress-steps {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.analysis-progress-step {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 7px;
+  align-items: start;
+  color: #667085;
+  line-height: 1.4;
+}
+
+.analysis-progress-step.is-active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.analysis-progress-step.is-done .progress-marker {
+  color: #039855;
+}
+
+.analysis-progress-step.is-failed,
+.analysis-progress-step.is-failed .progress-marker {
+  color: var(--ai);
+}
+
+.progress-marker {
+  text-align: center;
+  font-weight: 700;
 }
 
 .error-box,
@@ -740,6 +814,18 @@ textarea {
   color: var(--text);
   font-size: 12.5px;
   font-weight: 630;
+}
+
+.evidence-head {
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.rc-delta-pill {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 650;
 }
 
 .muted-text {

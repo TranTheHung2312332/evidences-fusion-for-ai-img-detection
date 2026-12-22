@@ -119,7 +119,7 @@ def inspect_capabilities(root: Path | None = None, demo_dir: Path | None = None)
     spai_deps = {mod: _can_import(mod) for mod in ("yacs", "timm", "einops", "scipy", "ftfy", "regex")}
     spai_ready = spai_weights.is_file() and (spai_repo / "spai").is_dir() and all(spai_deps.values())
 
-    env_api_key_present = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+    env_api_key_present = bool(os.environ.get("API_KEY", "").strip())
 
     models = []
     for entry in MODEL_CATALOG:
