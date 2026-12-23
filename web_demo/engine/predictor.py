@@ -650,6 +650,7 @@ class DemoInferencePipeline:
         enable_delta_s: bool = True,
         enable_delta_p: bool = True,
         progress_callback: Callable[[str], None] | None = None,
+        semantic_callback: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         if threshold_override is not None and not 0 <= threshold_override <= 1:
             raise ValueError("threshold_override must be between 0 and 1.")
@@ -713,10 +714,13 @@ class DemoInferencePipeline:
                         api_key=api_key,
                         model_id=vlm_model,
                         thinking=thinking,
+                        stream_callback=semantic_callback,
                     )
                     semantic_report = sem_res["report"]
                     semantic_meta = {"source": sem_res["source"], "model_id": sem_res["model_id"]}
                 except Exception as exc:
+                    if semantic_callback:
+                        semantic_callback("reset", "")
                     if manual_report.strip():
                         semantic_report = manual_report.strip()
                         semantic_meta = {"source": "manual_fallback", "model_id": "user_input"}

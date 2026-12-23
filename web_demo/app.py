@@ -26,7 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from web_demo.engine.predictor import DemoInferencePipeline
-from web_demo.engine.semantic_live import DEFAULT_VLM_MODEL
+from web_demo.engine.semantic_live import DEFAULT_VLM_MODEL, translate_semantic_report
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -76,6 +76,22 @@ def _advance_progress(progress_id: str, stage: str) -> None:
         state["updated_at"] = now
 
 
+def _update_semantic_progress(progress_id: str, phase: str, text: str) -> None:
+    with _PROGRESS_LOCK:
+        state = _PROGRESS_STATES.get(progress_id)
+        if state is None or state["status"] != "running":
+            return
+        if phase == "reset":
+            state.pop("semantic_stream", None)
+        else:
+            stream = state.get("semantic_stream")
+            if stream is None or stream["phase"] != phase:
+                state["semantic_stream"] = {"phase": phase, "text": text}
+            else:
+                stream["text"] += text
+        state["updated_at"] = time.monotonic()
+
+
 def _finish_progress(progress_id: str, status: str) -> None:
     now = time.monotonic()
     with _PROGRESS_LOCK:
@@ -98,6 +114,7 @@ def _get_progress(progress_id: str) -> dict | None:
         return {
             "status": state["status"],
             "steps": [dict(step) for step in state["steps"]],
+            "semantic_stream": dict(state["semantic_stream"]) if "semantic_stream" in state else None,
         }
 
 
@@ -181,6 +198,27 @@ def make_handler(pipeline: DemoInferencePipeline):
             else:
                 self._serve_static(path)
 
+        def _translate_semantic(self) -> None:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 128 * 1024:
+                    raise ValueError("Invalid translation request size.")
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError("Expected a JSON object.")
+                model_id = data.get("vlm_model", DEFAULT_VLM_MODEL)
+                if not isinstance(model_id, str):
+                    raise ValueError("Invalid VLM model.")
+                translation = translate_semantic_report(data.get("report"), model_id)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                return
+
+            self._send_json(HTTPStatus.OK, {"translation": translation})
+
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
 
@@ -188,6 +226,9 @@ def make_handler(pipeline: DemoInferencePipeline):
             print(f"[DEBUG] Content-Type: {self.headers.get('Content-Type')}")
             print(f"[DEBUG] Content-Length: {self.headers.get('Content-Length')}")
 
+            if path == "/api/translate":
+                self._translate_semantic()
+                return
             if path != "/api/predict":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown API endpoint."})
                 return
@@ -276,6 +317,11 @@ def make_handler(pipeline: DemoInferencePipeline):
                         enable_delta_p=enable_delta_p,
                         progress_callback=(
                             lambda stage: _advance_progress(progress_id, stage)
+                            if progress_id
+                            else None
+                        ),
+                        semantic_callback=(
+                            (lambda phase, text: _update_semantic_progress(progress_id, phase, text))
                             if progress_id
                             else None
                         ),

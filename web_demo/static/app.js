@@ -23,6 +23,10 @@
     workerFields: document.getElementById("workerFields"),
     manualFields: document.getElementById("manualFields"),
     thinking: document.getElementById("thinking"),
+    vlmModel: document.getElementById("vlmModel"),
+    semanticStreamCard: document.getElementById("semanticStreamCard"),
+    semanticStreamTitle: document.getElementById("semanticStreamTitle"),
+    semanticStreamText: document.getElementById("semanticStreamText"),
     manualReport: document.getElementById("manualReport"),
     fillSampleReport: document.getElementById("fillSampleReport"),
     thresholdOverride: document.getElementById("thresholdOverride"),
@@ -86,7 +90,25 @@
     ).join("");
   }
 
+  function renderSemanticStream(stream) {
+    if (!stream || !stream.text) {
+      els.semanticStreamCard.classList.add("hidden");
+      setText(els.semanticStreamText, "");
+      return;
+    }
+    setText(
+      els.semanticStreamTitle,
+      stream.phase === "thinking" ? "Thinking..." : "Kết quả Semantic (LLM)",
+    );
+    if (els.semanticStreamText.textContent !== stream.text) {
+      setText(els.semanticStreamText, stream.text);
+      els.semanticStreamText.scrollTop = els.semanticStreamText.scrollHeight;
+    }
+    els.semanticStreamCard.classList.remove("hidden");
+  }
+
   function renderAnalysisProgress(progress) {
+    renderSemanticStream(progress.semantic_stream);
     if (!els.analysisProgress || !els.analysisProgressSteps) return;
     els.analysisProgress.classList.remove("hidden");
     const steps = Array.isArray(progress.steps) ? progress.steps : [];
@@ -271,6 +293,7 @@
     els.errorBox.classList.add("hidden");
     if (els.analysisProgress) els.analysisProgress.classList.add("hidden");
     if (els.analysisProgressSteps) els.analysisProgressSteps.replaceChildren();
+    renderSemanticStream(null);
   }
 
   async function runPrediction() {
@@ -280,7 +303,7 @@
       els.modelGrid.querySelectorAll('input[name="model"]:checked'),
     ).map((el) => el.value);
     if (!selectedModels.length) {
-      showError("Hãy chọn ít nhất một mô hình để chạy.");
+      showError("Mô hình RC chưa sẵn sàng. Kiểm tra checkpoint RC.");
       return;
     }
 
@@ -300,6 +323,7 @@
     form.append("semantic_mode", state.semanticMode);
     form.append("manual_report", els.manualReport.value);
     form.append("thinking", String(els.thinking.checked));
+    form.append("vlm_model", els.vlmModel.value);
     form.append("threshold_override", els.thresholdOverride.value.trim());
     form.append(
       "use_cache_if_matched",
@@ -372,6 +396,7 @@
     } finally {
       requestSettled = true;
       await progressTask;
+      renderSemanticStream(null);
       els.analyzeBtn.disabled = !state.file;
       els.analyzeSpinner.classList.add("hidden");
     }
@@ -600,11 +625,67 @@
         <div class="kv-grid">
           <div class="kv-item"><div class="k">VLM Model</div><div class="v">${escapeHtml(s.model_id || "—")}</div></div>
         </div>
+        <div class="field-header-inline">
+          <span class="muted-text" role="status" data-translation-status></span>
+          <button type="button" class="btn-ghost btn-xs" data-translate>Dịch sang tiếng Việt</button>
+        </div>
         <pre class="code-block">${escapeHtml(s.report)}</pre>
       `;
+      bindSemanticTranslation(s.report);
     } else {
       els.tabSemantic.innerHTML = `<p class="muted-text">Chưa có báo cáo ngữ nghĩa (chọn Auto VLM API; nhập API key nếu endpoint yêu cầu, hoặc nhập báo cáo thủ công).</p>`;
     }
+  }
+
+  function bindSemanticTranslation(report) {
+    const button = els.tabSemantic.querySelector("[data-translate]");
+    const status = els.tabSemantic.querySelector("[data-translation-status]");
+    const reportEl = els.tabSemantic.querySelector("pre.code-block");
+    let translation = "";
+    let showingTranslation = false;
+
+    function showReport(translated) {
+      showingTranslation = translated;
+      setText(reportEl, translated ? translation : report);
+      reportEl.scrollTop = 0;
+      setText(button, translated ? "Xem bản gốc" : "Dịch sang tiếng Việt");
+    }
+
+    button.addEventListener("click", async () => {
+      if (translation) {
+        showReport(!showingTranslation);
+        return;
+      }
+      button.disabled = true;
+      setText(button, "Đang dịch...");
+      setText(status, "");
+      try {
+        const response = await fetch("/api/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            report,
+            vlm_model: els.vlmModel.value,
+          }),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        if (typeof data.translation !== "string" || !data.translation.trim()) {
+          throw new Error("Bản dịch trống.");
+        }
+        translation = data.translation;
+        if (button.isConnected) showReport(true);
+      } catch (err) {
+        if (button.isConnected) {
+          setText(status, `Dịch thất bại: ${err.message || String(err)}`);
+          setText(button, "Dịch sang tiếng Việt");
+        }
+      } finally {
+        button.disabled = false;
+      }
+    });
   }
 
   // Event bindings

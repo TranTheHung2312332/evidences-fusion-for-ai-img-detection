@@ -2,3 +2,7 @@
 .venv/
 .vscode
 tests/
+
+weight/
+__pycache__/
+web_demo/.cache/

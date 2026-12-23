@@ -60,7 +60,8 @@
             </div>
           </div>
 
-          <div class="section-block">
+          <!-- RC is the only classification model; keep its existing default selection hidden. -->
+          <div class="section-block hidden">
             <div class="section-title-row">
               <label class="block-label">Mô hình</label>
               <div class="preset-actions"></div>
@@ -72,8 +73,11 @@
           <div id="workerFields" class="sub-fields">
             <div class="field-row">
               <div class="field">
-                <label>Mô hình VLM</label>
-                <div class="field-value">Gemma-4-26B-A4B-it</div>
+                <label for="vlmModel">Mô hình VLM</label>
+                <select id="vlmModel">
+                  <option value="gemma-4-26B-A4B-it">Gemma-4-26B-A4B-it</option>
+                  <option value="Qwen3.8-27B">Qwen3.8-27B</option>
+                </select>
               </div>
             </div>
             <div class="checks-stack">
@@ -118,7 +122,8 @@
                 <span class="field-hint">Để trống để dùng ngưỡng validation ở chế độ raw.</span>
               </div>
             </div>
-            <div class="checks-stack">
+            <!-- Hide ablation controls without changing the default corrections. -->
+            <div class="checks-stack hidden">
               <label class="checkbox-row">
                 <input type="checkbox" id="enableDeltaS" checked />
                 <span>Áp dụng hiệu chỉnh ΔS</span>
@@ -155,6 +160,12 @@
 
         <!-- RIGHT COLUMN: RESULTS -->
         <section class="panel right-panel">
+          <div id="semanticStreamCard" class="subcard hidden">
+            <div class="subcard-head evidence-head">
+              <h3 id="semanticStreamTitle">Kết quả Semantic (LLM)</h3>
+            </div>
+            <pre id="semanticStreamText" class="code-block"></pre>
+          </div>
           <div id="emptyResults" class="empty-state">
             <p class="section-kicker">ANALYSIS OUTPUT</p>
             <h3>Kết quả phân tích sẽ hiển thị tại đây</h3>

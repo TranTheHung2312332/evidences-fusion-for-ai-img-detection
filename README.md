@@ -4,7 +4,7 @@ This project classifies an image as a photograph or an AI-generated image using 
 
 The main question is how much each source helps when metadata is incomplete. On the original test set, **Residual Correction (RC)** improved accuracy over the three-branch SFP model by **2.28 percentage points** with raw metadata and **3.52 points** with controlled provenance.
 
-[Results](#test-results) · [Architecture](#how-the-models-work) · [Setup](#setup) · [Evaluation](#evaluate-saved-checkpoints) · [Training](#train-from-prepared-inputs) · [Limitations](#reproducibility-limits)
+[Results](#test-results) · [Architecture](#how-the-models-work) · [Setup](#setup) · [Web demo](#web-demo) · [Evaluation](#evaluate-saved-checkpoints) · [Training](#train-from-prepared-inputs) · [Limitations](#reproducibility-limits)
 
 ## Test results
 
@@ -80,7 +80,7 @@ cd evidences-fusion-for-ai-img-detection
 python -m pip install -r requirements.txt sentencepiece protobuf accelerate
 ```
 
-Datasets, semantic reports, feature caches and trained checkpoints must be supplied separately. The scripts can build the image splits, provenance and forensic features. **Generating semantic reports through the API is outside this repository.**
+Datasets, semantic reports, feature caches and trained checkpoints must be supplied separately. The trained checkpoints are stored in [Google Drive — `MyDrive/GProject/weights`](https://drive.google.com/drive/folders/10LYKJKyyr7n67SKo56iT1xlULboQnCly); download the files required by your model and preserve their names under the local `weight/` directory. Google Drive access permissions still apply. The scripts can build the image splits, provenance and forensic features. Batch generation of the original evaluation reports is not included; the web demo below supports live semantic reports through Cloudflare Workers AI.
 
 ### Input files
 
@@ -98,6 +98,25 @@ Paths below are relative to `datasets/`. For evaluation, replace `<split>` with 
 Keep each semantic `manifest.json` beside its reports. S training reads the train and validation manifests. P training generates controlled provenance per epoch.
 
 By default, checkpoints live in `weight/` and reports in `experiments/`. To reuse an existing project, set `DETECT_AI_ROOT` or point `DETECT_AI_DATA_DIR`, `DETECT_AI_WEIGHT_DIR` and `DETECT_AI_EXPERIMENTS_DIR` at the corresponding directories.
+
+## Web demo
+
+The `web-demo` branch contains a standalone browser interface for RC inference on new images, using the S, F and P branches. The semantic report is generated in English using Gemma 4 26B A4B or Qwen 3.8 27B, supports streaming/thinking, and can be translated into Vietnamese for display without changing the classification input.
+
+1. Use Python 3.11 and a PyTorch build suitable for your GPU. Clone this branch (`git clone --branch web-demo --single-branch https://github.com/TranTheHung2312332/evidences-fusion-for-ai-img-detection.git`) or use your existing `web-demo` checkout.
+2. Install the demo dependencies from the repository root:
+
+```bash
+python -m pip install -r requirements.txt -r web_demo/requirements.txt sentencepiece "protobuf>=7.36.1,<8" accelerate
+python -m pip install --no-deps git+https://github.com/openai/CLIP.git
+python -m pip check
+```
+
+3. Download `s.pt`, `p.pt`, `spai.pth` and `rc/rc.pt` from the [checkpoint folder](https://drive.google.com/drive/folders/10LYKJKyyr7n67SKo56iT1xlULboQnCly) into `weight/`. Run `python web_demo/setup_spai.py` to set up the SPAI source and Hugging Face cache.
+4. Deploy [`web_demo/worker.js`](web_demo/worker.js) to your Cloudflare account with a Workers AI binding named `AI`. Set `WORKER_URL` to the deployed URL, and `API_KEY` in the environment if you configure that secret on the Worker.
+5. Run `python web_demo/app.py` and open http://127.0.0.1:8000.
+
+See [the detailed web demo setup guide](web_demo/README.md) for Windows commands, the weight directory layout, Worker configuration, and seed/temperature settings. A dataset is not required for live inference on uploaded images.
 
 ## Evaluate saved checkpoints
 
